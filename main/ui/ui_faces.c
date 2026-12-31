@@ -337,8 +337,11 @@ static bool s_alert_event;
 static uint32_t s_alert_seen, s_event_told;
 static int s_slide;
 
-enum { TALK_START, TALK_ON, TALK_WAIT, TALK_MAY, TALK_DONE, TALK_FAIL };      // MAY: the assistant asks before it runs a command
-static struct { int state; bool note, ask, held, more; uint32_t since, news_ms, done_ms, seq, eyes; link_said_t said; } s_talk;
+static struct { int row, y[LINK_MAX_OPTIONS + 1], h[LINK_MAX_OPTIONS + 1]; bool placed; } s_pick;     // the last row leads back; row -1: not in sight yet
+static struct { int n; bool may, yes; uint32_t since, seen; } s_answer;                                    // under way to the Mac
+
+enum { TALK_START, TALK_ON, TALK_WAIT, TALK_MAY, TALK_CHECK, TALK_DONE, TALK_FAIL };      // MAY: the assistant asks before it runs a command; CHECK: read it before it is sent
+static struct { int state, reply; bool note, ask, held, more, sending; uint32_t since, news_ms, done_ms, seq, eyes; link_said_t said; } s_talk;
 
 uint32_t agent_key(const char *id) {
     uint32_t h = 2166136261u;
@@ -381,9 +384,38 @@ static void scroll_legend(const char *ok) {
     ui_legend_tap(T("Up", "向上"), ok, T("Down", "向下"));
 }
 
+static void draw_allow(void);
+static bool allow_fits(void);
+static int lines_of(const char *txt, int font, int w);
+
+static bool asks(int how) { return s_detail_seq && s_detail.reply == how && (how != REPLY_MAY || allow_fits()); }
+
+static void draw_pick(uint32_t now) {
+    if (!ui_begin(s_who.name)) { s_draw_now = true; return; }
+    int top = UI_BODY_TOP + 4 - ui_glide(&s_shown, s_scroll), x = 18, w = 204;
+    reveal(s_detail_ms, now);
+    int y = flow(s_detail.text, top, F_M, C_TEXT) + 8, step = ui_font(F_M)->line_height + 3;
+    for (int i = 0; i <= s_detail.options; i++) {
+        const char *name = i < s_detail.options ? s_detail.option[i] : T("Decide later", "先不管");
+        s_pick.y[i] = y - top;
+        s_pick.h[i] = lines_of(name, F_M, w) * step + 7;
+        if (i < s_detail.options) flow(name, y + 4, F_M, C_TEXT);
+        else if (y + s_pick.h[i] <= UI_BODY_BOT && y >= UI_BODY_TOP) ui_text(name, x, y + 4, w, AL_LEFT, i == s_pick.row ? C_TEXT : C_MUTED, F_M);
+        if (i == s_pick.row && y >= UI_BODY_TOP - 2 && y + s_pick.h[i] <= UI_BODY_BOT + 4) ui_select(0, y, 240, s_pick.h[i], C_TEXT);
+        y += s_pick.h[i];
+    }
+    s_height = y + 4 - top;
+    if (!s_pick.placed) { s_pick.placed = true; s_pick.row = s_pick.y[0] + s_pick.h[0] <= UI_BODY_BOT - UI_BODY_TOP ? 0 : -1; s_draw_now = true; }
+    ui_legend_tap(T("Up", "向上"), s_pick.row < 0 ? "" : T("Choose", "选它"), T("Down", "向下"));
+    ui_text(T("Hold OK to say it yourself", "按住确定键，自己说"), 14, 293, 212, AL_CENTER, C_MUTED, F_XS);
+    ui_end();
+}
+
 static void draw_agent(uint32_t now) {
-    char st[32];
     (void)find_agent((uint32_t)g_ui.param, &s_who);
+    if (asks(REPLY_MAY)) { draw_allow(); return; }
+    if (asks(REPLY_PICK)) { draw_pick(now); return; }
+    char st[32];
     if (!ui_begin(s_who.name)) { s_draw_now = true; return; }
     agent_state_text(&s_who, st, sizeof(st));
     int y = UI_BODY_TOP + 2 - ui_glide(&s_shown, s_scroll);
@@ -395,12 +427,20 @@ static void draw_agent(uint32_t now) {
         flow(T("Asking the Mac...", "正在问 Mac…"), y, F_M, C_MUTED);
         s_height = 0;
     } else {
-        if (s_detail.ask[0]) { y = flow(T("You asked", "你说的"), y, F_XS, C_MUTED); y = flow(s_detail.ask, y, F_M, C_MUTED) + 8; }
-        if (s_detail.text[0]) { y = flow(T("Its last words", "它最后说的"), y, F_XS, C_MUTED); y = flow(s_detail.text, y, F_M, C_TEXT); }
+        bool too_long = s_detail.too_long || s_detail.reply == REPLY_MAY;
+        if (too_long)
+            y = flow(T("Too long for this screen. Say yes on the Mac, or hold OK and say what to do instead.", "太长，这里放不下。请在 Mac 上允许，或者按住确定键说该怎么做。"), y, F_XS, C_HOT) + 8;
+        if (s_detail.ask[0]) { if (!too_long) y = flow(T("You asked", "你说的"), y, F_XS, C_MUTED); y = flow(s_detail.ask, y, F_M, C_MUTED) + 8; }
+        if (s_detail.text[0]) { if (!too_long) y = flow(T("Its last words", "它最后说的"), y, F_XS, C_MUTED); y = flow(s_detail.text, y, F_M, C_TEXT); }
         s_height = y + s_shown - UI_BODY_TOP;
     }
-    scroll_legend(T("Speak", "说话"));
-    ui_legend_hold("", "");
+    if (s_detail_seq && s_detail.n) {
+        scroll_legend(T("Back", "返回"));
+        ui_text(T("Hold OK to answer it", "按住确定键，回答它"), 14, 293, 212, AL_CENTER, C_TEXT, F_XS);
+    } else {
+        scroll_legend(T("Speak", "说话"));
+        ui_legend_hold("", "");
+    }
     ui_end();
 }
 
@@ -409,6 +449,21 @@ static void agent_scroll(int by) {
     s_scroll += by;
     if (s_scroll > room) s_scroll = room;
     if (s_scroll < 0) s_scroll = 0;
+}
+
+static void pick_move(int by) {
+    int view = UI_BODY_BOT - UI_BODY_TOP, next = s_pick.row + by;
+    if (next < 0) {
+        agent_scroll(-72);
+        if (s_pick.y[0] + s_pick.h[0] - s_scroll > view) s_pick.row = -1;
+        return;
+    }
+    if (next > s_detail.options) return;
+    int below = s_pick.y[next] + s_pick.h[next] + 4 - view - s_scroll, above = s_scroll - s_pick.y[next];
+    if (below > 72) { agent_scroll(72); return; }
+    if (below > 0) agent_scroll(below);
+    else if (above > 0) agent_scroll(-above);
+    s_pick.row = next;
 }
 
 static void draw_alert(uint32_t now) {
@@ -432,7 +487,7 @@ static void draw_alert(uint32_t now) {
     }
     int step = ui_font(F_M)->line_height + (ui_lang() ? 4 : 2), room = (top + 124 - y) / step;
     if (room > 0) ui_text_wrap(s_alert.text, 18, y, 204, room, AL_LEFT, C_INK, F_M);
-    ui_text(s_alert_event ? T("Any button closes this", "按任意键关闭") : T("OK reads it, UP or DOWN closes", "确定键查看，上下键关闭"),
+    ui_text(s_alert_event ? T("Any button closes this", "按任意键关闭") : T("OK: open, UP or DOWN: close", "确定键：打开，上下键：关闭"),
             24, top + 128, 192, AL_CENTER, C_INK, F_XS);
     ui_end();
 }
@@ -533,37 +588,68 @@ static int lines_of(const char *txt, int font, int w) {
 }
 
 // The whole command is shown, or it is not asked about.
-static int may_band(void) { return 52 + (lines_of(s_talk.said.text, F_M, 204) > 1 ? 2 : 1) * (ui_font(F_M)->line_height + 4); }
+typedef struct { const char *name, *why, *cmd; int floor; } command_t;     // name: the session that asks, or NULL
 
-static bool command_font(int *font) {
+static int may_band(const command_t *c) { return (c->name ? 72 : 52) + (lines_of(c->why, F_M, 204) > 1 ? 2 : 1) * (ui_font(F_M)->line_height + 4); }
+
+static bool command_font(const command_t *c, int *font) {
     for (*font = F_S; ; *font = F_XS) {
-        if (lines_of(s_talk.said.cmd, *font, 200) * (ui_font(*font)->line_height + 2) <= 276 - may_band()) return true;
+        if (lines_of(c->cmd, *font, 200) * (ui_font(*font)->line_height + 2) <= c->floor - 7 - may_band(c)) return true;
         if (*font == F_XS) return false;
     }
 }
 
-static void draw_may(uint32_t now) {
-    int font, band = may_band();
-    (void)command_font(&font);
+static void draw_command(const command_t *c) {
+    int font, y = may_band(c) + 8;
+    (void)command_font(c, &font);
+    int step = ui_font(font)->line_height + 2;
+    ui_text_wrap(c->why, 18, c->name ? 68 : 48, 204, 2, AL_LEFT, C_INK, F_M);
+    for (const char *p = c->cmd; *p; y += step) {
+        size_t len = ui_line_break(p, font, 200);
+        char buf[140];
+        ui_utf8_copy(buf, len + 1 < sizeof(buf) ? len + 1 : sizeof(buf), p);
+        for (char *q = buf; *q; q++) if (*q == '\n') *q = ' ';
+        ui_text(buf, 18, y, 206, AL_LEFT, C_TEXT, font);
+        p += len;
+        while (*p == ' ' || *p == '\n') p++;
+    }
+    ui_rect(18, c->floor, 204, 1, C_PANEL2, 0);
+}
+
+static command_t assistant_command(void) { return (command_t){ NULL, s_talk.said.text, s_talk.said.cmd, 283 }; }
+static command_t agent_command(void) { return (command_t){ s_who.name, s_detail.ask, s_detail.text, 264 }; }
+
+static bool allow_fits(void) {
+    int font;
+    command_t c = agent_command();
+    return command_font(&c, &font);
+}
+
+static void draw_allow(void) {
+    command_t c = agent_command();
     if (!ui_begin_bare()) { s_draw_now = true; return; }
+    ui_rect(0, 0, 240, may_band(&c), C_HOT, 0);
+    ui_text(c.name, 18, 6, 204, AL_LEFT, C_INK, F_XS);
+    ui_head(ui_caps(BIG("Allow this?", "允许吗")), 18, 45, 204, C_INK);
+    draw_command(&c);
+    ui_text(T("OK: allow", "确定键：允许"), 22, 271, 94, AL_LEFT, C_TEXT, F_XS);
+    ui_text(T("DOWN: refuse", "下键：拒绝"), 114, 271, 104, AL_RIGHT, C_TEXT, F_XS);
+    ui_text(T("UP: later", "上键：先不管"), 22, 292, 80, AL_LEFT, C_MUTED, F_XS);
+    ui_text(T("Hold OK: speak", "按住确定键：说话"), 98, 292, 120, AL_RIGHT, C_MUTED, F_XS);
+    ui_end();
+}
+
+static void draw_may(uint32_t now) {
+    command_t c = assistant_command();
+    if (!ui_begin_bare()) { s_draw_now = true; return; }
+    int band = may_band(&c);
     ui_rect(0, 0, 240, band, C_HOT, 0);
     ui_head(ui_caps(BIG("Run this?", "要运行吗")), 18, 26, 160, C_INK);
     char left[8];
     uint32_t gone = (now - s_talk.since) / 1000u;
     snprintf(left, sizeof(left), "%u", (unsigned)(gone < 60u ? 60u - gone : 0u));
     ui_text(left, 178, 26 - ui_font(F_LB)->line_height / 2, 44, AL_RIGHT, C_INK, F_LB);
-    ui_text_wrap(s_talk.said.text, 18, 48, 204, 2, AL_LEFT, C_INK, F_M);
-    int y = band + 8, step = ui_font(font)->line_height + 2;
-    for (const char *p = s_talk.said.cmd; *p; y += step) {
-        size_t len = ui_line_break(p, font, 200);
-        char buf[140];
-        ui_utf8_copy(buf, len + 1 < sizeof(buf) ? len + 1 : sizeof(buf), p);
-        for (char *c = buf; *c; c++) if (*c == '\n') *c = ' ';
-        ui_text(buf, 18, y, 206, AL_LEFT, C_TEXT, font);
-        p += len;
-        while (*p == ' ' || *p == '\n') p++;
-    }
-    ui_rect(18, 283, 204, 1, C_PANEL2, 0);
+    draw_command(&c);
     ui_text(T("OK: run it", "确定键：运行"), 22, 290, 94, AL_LEFT, C_TEXT, F_XS);
     ui_text(T("UP or DOWN: no", "上下键：不运行"), 114, 290, 104, AL_RIGHT, C_TEXT, F_XS);
     ui_end();
@@ -581,12 +667,24 @@ static void draw_answer(uint32_t now) {
     ui_end();
 }
 
+static void draw_check(uint32_t now) {
+    if (!ui_begin(ui_caps(T("Send this?", "这样回答？")))) { s_draw_now = true; return; }
+    reveal(s_talk.done_ms, now);
+    int y = flow(s_talk.said.text, UI_BODY_TOP + 6 - ui_glide(&s_shown, s_scroll), F_M, C_TEXT);
+    s_height = y + s_shown - UI_BODY_TOP;
+    scroll_legend(T("Send", "发送"));
+    ui_text(T("Hold OK to say it again", "按住确定键重说"), 14, 293, 212, AL_CENTER, C_MUTED, F_XS);
+    ui_end();
+}
+
 static void draw_written(uint32_t now) {
     if (!ui_begin_bare()) { s_draw_now = true; return; }
-    bool copied = strcmp(s_talk.said.how, "copied") == 0, few = lines_of(s_talk.said.text, F_M, 204) <= 3;
+    bool copied = strcmp(s_talk.said.how, "copied") == 0, later = strcmp(s_talk.said.how, "later") == 0;
+    if (later) snprintf(s_talk.said.text, sizeof(s_talk.said.text), "%s", T("That session is closed. Codex reads it when you open it again.", "这个会话没有打开。下次打开时，Codex 会读到。"));
+    bool few = lines_of(s_talk.said.text, F_M, 204) <= 3;
     int y = few ? 172 : 14;
     if (few) { ui_fx(0, 166); fx_dog(SP_DONE, now - s_talk.done_ms, 82, 0); }
-    ui_text(s_talk.note ? T("Saved as a note", "已记下") : copied ? T("Copied: cmd+v", "已复制 cmd+v") : T("Typed", "已输入"),
+    ui_text(later ? T("Kept for later", "先存着") : s_talk.reply ? T("Sent", "已发送") : s_talk.note ? T("Saved as a note", "已记下") : copied ? T("Copied: cmd+v", "已复制 cmd+v") : T("Typed", "已输入"),
             18, y, 204, AL_LEFT, C_TEXT, F_LB);
     ui_text_wrap(s_talk.said.text, 18, y + 38, 204, few ? 3 : 11, AL_LEFT, C_TEXT, F_M);
     ui_text(T("Any button closes this", "按任意键关闭"), 30, 296, 180, AL_CENTER, C_MUTED, F_XS);
@@ -601,19 +699,21 @@ static const char *what_failed(const char *how, const char **why) {
     if (strcmp(how, "credit") == 0) { *why = T("Add credit to the Anthropic account and try again.", "给 Anthropic 账户充值后再试。"); return BIG("No credit", "余额不足"); }
     if (strcmp(how, "busy") == 0) { *why = T("Try again in a minute.", "过一分钟再试。"); return BIG("Claude busy", "Claude 正忙"); }
     if (strcmp(how, "net") == 0) { *why = T("The Mac could not reach Claude. Try again.", "Mac 连不上 Claude，请再试一次。"); return BIG("No internet", "Mac 没有网络"); }
-    *why = s_talk.ask ? T("The assistant got stuck. Try again.", "助手没能完成，请再试一次。") : T("The Mac could not write it down. Try again.", "Mac 没能转成文字，请再试一次。");
+    if (strcmp(how, "gone") == 0) { *why = T("It was answered on the Mac, or the session has ended.", "已经在 Mac 上回答了，或者会话已经结束。"); return BIG("Too late", "晚了一步"); }
+    *why = s_talk.sending ? T("Your answer did not get through. Try again.", "回答没有送到，请再试一次。") : s_talk.ask ? T("The assistant got stuck. Try again.", "助手没能完成，请再试一次。") : T("The Mac could not write it down. Try again.", "Mac 没能转成文字，请再试一次。");
     return BIG("Did not work", "没有成功");
 }
 
 static void draw_talk(uint32_t now) {
     if (s_talk.ask && s_talk.state == TALK_WAIT) { draw_working(now); return; }
     if (s_talk.state == TALK_MAY) { draw_may(now); return; }
+    if (s_talk.state == TALK_CHECK) { draw_check(now); return; }
     if (s_talk.state == TALK_DONE && strcmp(s_talk.said.how, "done") == 0) { draw_answer(now); return; }
     if (s_talk.state == TALK_DONE) { draw_written(now); return; }
 
     static int band[10];
     int heard[10] = {0};
-    const char *why = "", *head = s_talk.state == TALK_ON ? BIG("Listening", "在听") : s_talk.state == TALK_WAIT ? BIG("Writing", "转成文字") : BIG("Wait", "稍等");
+    const char *why = "", *head = s_talk.state == TALK_ON ? BIG("Listening", "在听") : s_talk.sending ? BIG("Sending", "正在发送") : s_talk.state == TALK_WAIT ? BIG("Writing", "转成文字") : BIG("Wait", "稍等");
     bool failed = s_talk.state == TALK_FAIL, silent = failed && strcmp(s_talk.said.how, "silence") == 0;
     if (failed) head = what_failed(s_talk.said.how, &why);
     if (s_talk.state == TALK_ON) audio_kit_mic_bands(heard);
@@ -701,8 +801,12 @@ static void talk_hears(uint32_t now) {
     else if (strcmp(how, "heard") == 0 || strcmp(how, "step") == 0) s_talk.state = TALK_WAIT;
     else if (strcmp(how, "may") == 0) {
         int font;
-        if (s_talk.said.n && command_font(&font)) { s_talk.state = TALK_MAY; (void)audio_kit_chime(1); }
+        command_t c = assistant_command();
+        if (s_talk.said.n && command_font(&c, &font)) { s_talk.state = TALK_MAY; (void)audio_kit_chime(1); }
         else (void)link_may(s_talk.said.n, false, false);
+    } else if (strcmp(how, "check") == 0) {
+        s_talk.state = TALK_CHECK;
+        s_scroll = s_shown = 0;
     } else s_talk.state = TALK_DONE;
     if (s_talk.state >= TALK_DONE) link_eye_forget();
 }
@@ -712,7 +816,14 @@ bool face_live_talking(void) { return s_page == PG_TALK; }
 bool face_live_asking(void) { return s_page == PG_TALK && s_talk.ask && (s_talk.state == TALK_WAIT || s_talk.state == TALK_MAY); }
 int faces_talk_flags(void) { return TALK_HELD | (link_can_ask() ? TALK_ASK : g_ui.sel == 1 ? TALK_NOTE : 0); }
 
+bool face_live_reply(void) {
+    if (s_page != PG_AGENT || !s_detail_seq || !s_detail.n) return false;
+    ui_open_from_item(PG_TALK, TALK_HELD | TALK_REPLY);
+    return true;
+}
+
 bool face_live_talk_on(void) {
+    if (s_talk.reply && !s_talk.sending && s_talk.state >= TALK_CHECK) { face_live_enter(PG_TALK, TALK_HELD | TALK_REPLY); return true; }
     if (!s_talk.ask || s_talk.state < TALK_WAIT) return false;
     if (s_talk.state == TALK_MAY) (void)link_may(s_talk.said.n, false, true);     // it is told something else instead
     face_live_enter(PG_TALK, TALK_HELD | TALK_ASK | (s_talk.state < TALK_DONE ? TALK_MORE : 0));
@@ -726,6 +837,8 @@ void face_live_enter(int page, int param) {
     if (page == PG_AGENT) {
         s_scroll = s_height = s_shown = 0;
         s_detail_seq = 0;
+        s_answer.n = 0;
+        memset(&s_pick, 0, sizeof(s_pick));
         memset(&s_who, 0, sizeof(s_who));
         if (!find_agent((uint32_t)param, &s_who) && agent_key(s_alert.who.id) == (uint32_t)param) s_who = s_alert.who;
         (void)link_ask_detail(s_who.id);
@@ -737,13 +850,14 @@ void face_live_enter(int page, int param) {
         s_talk.note = param & TALK_NOTE;
         s_talk.ask = param & TALK_ASK;
         s_talk.held = param & TALK_HELD;
+        s_talk.reply = param & TALK_REPLY ? s_detail.n : 0;
         s_talk.said.page = -1;
         s_scroll = s_height = s_shown = 0;
         s_talk.since = now;
         if (!(param & TALK_MORE)) link_eye_forget();
         s_talk.eyes = link_eye(NULL);
         s_talk.seq = link_said(NULL);
-        if (link_kind() == LINK_NONE || !link_talk_start(s_talk.ask ? TALK_TO_ASK : s_talk.note ? TALK_TO_NOTE : TALK_TO_TYPE)) talk_fail("link");
+        if (link_kind() == LINK_NONE || !link_talk_start(s_talk.reply ? TALK_TO_REPLY : s_talk.ask ? TALK_TO_ASK : s_talk.note ? TALK_TO_NOTE : TALK_TO_TYPE, s_talk.reply)) talk_fail("link");
         else audio_kit_mic_open();
     } else if (page == PG_ALERT) s_slide = 150;
     draw(now);
@@ -758,11 +872,50 @@ void face_live_leave(void) {
     if (page == PG_PASS) ui_qr_hide();
 }
 
+static void agent_answers(int choice) {
+    if (clock_ms() - s_detail_ms < 600u) return;                        // a press meant for the screen before
+    s_answer.seen = link_replied(NULL);
+    s_answer.n = s_detail.n;
+    s_answer.may = s_detail.reply == REPLY_MAY;
+    s_answer.yes = choice > 0;
+    s_answer.since = clock_ms();
+    if (!link_reply(s_detail.n, choice)) { s_answer.n = 0; ui_toast(T("No Mac", "没连上 Mac"), true, clock_ms()); }
+}
+
+static bool agent_answer_key(int kind, int btn) {
+    bool may = asks(REPLY_MAY);
+    if (!may && !asks(REPLY_PICK)) return false;
+    if (s_answer.n || kind != KB_ACT_TAP) return true;
+    if (!may && btn != KB_BTN_OK) pick_move(btn == KB_BTN_UP ? -1 : 1);
+    else if (may ? btn == KB_BTN_UP : s_pick.row == s_detail.options) ui_go_back();
+    else if (may) agent_answers(btn == KB_BTN_OK);
+    else if (s_pick.row >= 0) agent_answers(s_pick.row);
+    return true;
+}
+
+static void agent_answered(uint32_t now) {
+    bool ok = false;
+    if (link_replied(&ok) == s_answer.seen) {
+        if (now - s_answer.since < 6000u) return;
+        ui_toast(T("The Mac did not answer", "Mac 没有回应"), true, now);
+    } else if (!ok) ui_toast(T("Too late, it was answered already", "晚了一步，已经回答过了"), true, now);
+    else {
+        bool more = s_detail.reply == REPLY_PICK && s_detail.n != s_answer.n;
+        if (!more) ui_toast(!s_answer.may ? T("Sent", "已发送") : s_answer.yes ? T("Allowed", "已允许") : T("Refused", "已拒绝"), false, now);
+        s_answer.n = 0;
+        if (!more) ui_go_back();
+        return;
+    }
+    s_answer.n = 0;
+}
+
 void face_live_key(int kind, int btn) {
     s_draw_now = true;
     if (s_page == PG_AGENT) {
+        if (agent_answer_key(kind, btn)) return;
         int by = kind == KB_ACT_LONG ? 600 : 72;
         if (btn != KB_BTN_OK) agent_scroll(btn == KB_BTN_UP ? -by : by);
+        else if (kind == KB_ACT_TAP && s_detail_seq && s_detail.n) ui_go_back();
         else if (kind == KB_ACT_TAP) ui_open_from_item(PG_TALK, 0);
     } else if (s_page == PG_ALERT) {
         if (kind != KB_ACT_TAP) return;
@@ -782,7 +935,13 @@ void face_live_key(int kind, int btn) {
             s_talk.state = TALK_WAIT;
             s_talk.said.how[0] = 0;
             s_talk.since = s_talk.news_ms = clock_ms();
-        } else if (s_talk.state == TALK_DONE && btn != KB_BTN_OK && s_height > UI_BODY_BOT - UI_BODY_TOP) {
+        } else if (s_talk.state == TALK_CHECK && btn == KB_BTN_OK) {
+            if (clock_ms() - s_talk.since < 500u) return;
+            s_talk.sending = true;
+            s_talk.state = TALK_WAIT;
+            s_talk.since = s_talk.news_ms = clock_ms();
+            if (!link_reply_spoken(s_talk.reply)) talk_fail("link");
+        } else if ((s_talk.state == TALK_DONE || s_talk.state == TALK_CHECK) && btn != KB_BTN_OK && s_height > UI_BODY_BOT - UI_BODY_TOP) {
             agent_scroll(btn == KB_BTN_UP ? -72 : 72);
             s_talk.since = clock_ms();
         } else if (s_talk.state == TALK_DONE && btn == KB_BTN_OK && s_talk.said.page >= 0) {
@@ -791,14 +950,23 @@ void face_live_key(int kind, int btn) {
     }
 }
 
+static void take_new_detail(uint32_t seq, uint32_t now) {
+    int n = s_detail.n;
+    if (!link_detail(s_who.id, &s_detail)) return;
+    if (!s_detail_seq || s_detail.n != n) {
+        s_scroll = s_shown = 0;
+        memset(&s_pick, 0, sizeof(s_pick));
+        s_detail_ms = now;
+    }
+    s_detail_seq = seq;
+    s_draw_now = true;
+}
+
 void face_live_tick(uint32_t now) {
     if (s_page == PG_AGENT) {
-        uint32_t seq = link_detail(NULL);
-        if (seq != s_detail_seq) {
-            static link_detail_t d;
-            (void)link_detail(&d);
-            if (strcmp(d.who.id, s_who.id) == 0 && (!s_detail_seq || seq != s_detail_seq)) { s_detail = d; s_detail_seq = seq; s_detail_ms = now; s_draw_now = true; }
-        }
+        uint32_t seq = link_details();
+        if (seq != s_detail_seq) take_new_detail(seq, now);
+        if (s_answer.n) { agent_answered(now); if (s_page != PG_AGENT) return; }
     } else if (s_page == PG_ALERT) {
         if (now - s_enter_ms > ALERT_MS) { ui_go_back(); return; }
     } else if (s_page == PG_TALK) {
@@ -818,6 +986,7 @@ void face_live_tick(uint32_t now) {
                 (void)link_talk_stop(true);
                 talk_fail("failed");
             }
+        } else if (s_talk.state == TALK_CHECK && now - s_talk.since > 120000u) { ui_go_back(); return;
         } else if (s_talk.state >= TALK_DONE && now - s_talk.since > (s_talk.ask && s_talk.state == TALK_DONE ? 60000u : 9000u)) { ui_go_back(); return; }
     }
     uint32_t every = ui_is_dimmed() ? 1000u : 40u;

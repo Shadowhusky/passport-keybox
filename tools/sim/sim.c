@@ -148,18 +148,39 @@ bool link_today(link_today_t *o) {
     return true;
 }
 uint32_t link_alert(link_alert_t *o) { if (o) *o = s_sim_alert; return s_alert_n; }
-uint32_t link_detail(link_detail_t *o) {
-    if (o) {
-        int c[AGENT_STATES];
-        link_agent_t a[LINK_MAX_AGENTS];
-        link_agents(a, c);
-        memset(o, 0, sizeof(*o));
-        o->who = a[0];
-        strcpy(o->ask, s_lang_v ? "把结账页面改成一步完成，手机上也要好用。" : "Make the checkout a single step, and make it work on phones.");
-        strcpy(o->text, s_lang_v ? "结账现在只有一步了，手机和电脑都试过。购物车为空时会显示提示。还剩一件事要你决定：旧的结账链接要跳转到新页面，还是直接下线？跳转更稳妥，老邮件里的链接不会失效。"
-                                 : "Checkout is one step now, tried on a phone and a laptop. An empty cart shows a hint. One thing is yours to decide: should the old checkout links lead to the new page, or go away? Leading them on is safer, links in old emails keep working.");
+// 1 words, 2 options, 3 yes or no, 4 the same but too long for the screen, 5 long options, 6 a question that fills the screen
+static int s_offer, s_then, s_spoken;           // s_then: what it asks after an answer
+static void sim_offer(link_detail_t *o) {
+    static const char *const zh[] = { "跳转到新页面", "直接下线", "先跳转三个月，再下线" }, *const en[] = { "Lead to the new page", "Go away", "Lead there for three months, then go away" };
+    if (!s_offer) return;
+    o->n = 40 + s_offer;
+    o->reply = s_offer == 1 ? REPLY_SAY : s_offer == 3 || s_offer == 4 ? REPLY_MAY : REPLY_PICK;
+    if (s_offer == 1) return;
+    o->ask[0] = 0;
+    if (o->reply == REPLY_MAY) {
+        strcpy(o->ask, s_lang_v ? "把改好的结账页面发布到测试站" : "Put the new checkout on the test site");
+        strcpy(o->text, "npm run build -- --mode staging && rsync -av --delete dist/ deploy@staging.example.com:/var/www/shop/");
+        if (s_offer == 4) while (strlen(o->text) < 560) strcat(o->text, " && echo one-more-step");
+        return;
     }
-    return s_detail_n;
+    strcpy(o->text, s_lang_v ? "旧的结账链接怎么办？" : "What about the old checkout links?");
+    if (s_offer == 6) for (int i = 0; i < 8; i++) strcat(o->text, s_lang_v ? "老邮件里还有这些链接，搜索引擎也收录了。" : " Old mails still have them, and so do search engines.");
+    o->options = s_offer == 5 ? 4 : 3;
+    for (int i = 0; i < o->options; i++) snprintf(o->option[i], sizeof(o->option[i]), "%s", s_offer == 5 ? (i == 1 ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "重新检查一遍然后写一份很长的报告给大家") : (s_lang_v ? zh : en)[i]);
+}
+uint32_t link_details(void) { return s_detail_n; }
+bool link_detail(const char *id, link_detail_t *o) {
+    int c[AGENT_STATES];
+    link_agent_t a[LINK_MAX_AGENTS];
+    link_agents(a, c);
+    if (strcmp(a[0].id, id) != 0) return false;
+    memset(o, 0, sizeof(*o));
+    o->who = a[0];
+    strcpy(o->ask, s_lang_v ? "把结账页面改成一步完成，手机上也要好用。" : "Make the checkout a single step, and make it work on phones.");
+    strcpy(o->text, s_lang_v ? "结账现在只有一步了，手机和电脑都试过。购物车为空时会显示提示。还剩一件事要你决定：旧的结账链接要跳转到新页面，还是直接下线？跳转更稳妥，老邮件里的链接不会失效。"
+                             : "Checkout is one step now, tried on a phone and a laptop. An empty cart shows a hint. One thing is yours to decide: should the old checkout links lead to the new page, or go away? Leading them on is safer, links in old emails keep working.");
+    sim_offer(o);
+    return true;
 }
 static link_eye_t s_eye_at;
 static uint8_t s_eye_px[60][15];
@@ -191,9 +212,19 @@ static void sim_eye(int kind, int x, int y) {
 }
 uint32_t link_said(link_said_t *o) { if (o) *o = s_sim_said; return s_said_n; }
 bool link_ask_detail(const char *id) { printf("  link get %s\n", id); s_detail_n++; return true; }
-bool link_talk_start(int to) { printf("  link talk to=%d\n", to); s_talk_on = 1 + to; return s_mac != LINK_NONE; }
+bool link_talk_start(int to, int n) { printf("  link talk to=%d n=%d\n", to, n); s_talk_on = 1 + to; return s_mac != LINK_NONE; }
 bool link_talk_stop(bool drop) { printf("  link talk stop drop=%d\n", drop); if (drop) s_talk_on = 0; else s_talk_end = 1; return s_mac != LINK_NONE; }
+static int s_replies;
+static bool s_too_late;
 uint32_t link_did(bool *ok) { if (ok) *ok = true; return 0; }
+uint32_t link_replied(bool *ok) { if (ok) *ok = !s_too_late; return (uint32_t)s_replies; }
+bool link_reply_spoken(int n) { printf("  reply %d as spoken\n", n); s_spoken = 1; return s_mac != LINK_NONE; }
+bool link_reply(int n, int choice) {
+    printf("  reply %d: %d\n", n, choice);
+    if (!s_too_late) { s_offer = s_then; s_detail_n++; }
+    s_replies++;
+    return s_mac != LINK_NONE;
+}
 bool link_can_type(void) { return true; }
 static int s_ai;
 void assistant_tick(uint32_t now) { (void)now; }
@@ -255,12 +286,13 @@ static void sim_alert(int st, int secs) {
     s_alert_n++;
 }
 static void sim_said(const char *how) {
-    static const char *const bad[] = { "silence", "model", "failed", "link", "key", "credit", "busy", "net" };
+    static const char *const bad[] = { "silence", "model", "failed", "link", "key", "credit", "busy", "net", "gone" };
     s_sim_said.ok = true;
     s_sim_said.page = -1;
-    for (int i = 0; i < 8; i++) if (strcmp(how, bad[i]) == 0) s_sim_said.ok = false;
+    for (int i = 0; i < 9; i++) if (strcmp(how, bad[i]) == 0) s_sim_said.ok = false;
     snprintf(s_sim_said.how, sizeof(s_sim_said.how), "%s", how);
     strcpy(s_sim_said.text, s_lang_v ? "把登录页面的按钮改成黑色，然后跑一遍测试。" : "Make the button on the login page black, then run the tests.");
+    if (strcmp(how, "check") == 0 || strcmp(how, "sent") == 0) strcpy(s_sim_said.text, s_lang_v ? "跳转到新页面，三个月以后再下线。" : "Lead them to the new page, and drop them in three months.");
     s_talk_on = 0;
     s_sim_said.steps = strcmp(how, "step") == 0 ? s_sim_said.steps + 1 : 0;
     s_said_n++;
@@ -506,6 +538,8 @@ int main(int argc, char **argv) {
         else if (sscanf(line, "alert %d %d", &x, &y) == 2) { sim_alert(x, y); run(200); }
         else if (sscanf(line, "said %199s", a) == 1) { sim_said(a); run(200); }
         else if (sscanf(line, "ai %d", &x) == 1) s_ai = x;
+        else if (sscanf(line, "offer %d %d", &x, &y) >= 1) { s_offer = x; s_then = strchr(line + 6, ' ') ? y : 0; s_detail_n++; run(300); }
+        else if (sscanf(line, "late %d", &x) == 1) s_too_late = x;
         else if (sscanf(line, "eye %d %d %d", &z, &x, &y) == 3) sim_eye(z, x, y);
         else if (sscanf(line, "timer %d", &x) == 1) lab_timer_start(x);
         else if (strncmp(line, "ask ", 4) == 0) { sim_ask(line + 4); run(300); }

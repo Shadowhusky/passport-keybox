@@ -31,6 +31,7 @@
 #define SNAP_HEIGHT             160u
 #define SNAP_GRID_CELLS         (SNAP_LIWIDTH * SNAP_HEIGHT)      // 19,200 logical cells
 #define SNAP_PACK_BYTES         (SNAP_GRID_CELLS / 2u)            // 9,600 bytes (2 RGB idx/byte)
+#define SNAP_HALF               (SNAP_PACK_BYTES / 2u)
 #define SNAP_HEADER_BYTES       10u
 #define SNAP_DATA_RAW_CHUNK     192u                             // 192 % 3 == 0
 #define SNAP_QUIET_MS           260u
@@ -45,7 +46,7 @@ static const uint32_t PAL_HEX[16] = {      // greys of the ink drawings, then th
 
 enum { PAL_WHITE = 10 };
 
-static uint8_t *s_packed;              // only while a picture is being taken
+static uint8_t *s_packed[2];           // only while a picture is being taken; halves fit a crowded heap
 static StaticSemaphore_t s_mtx_storage;
 static SemaphoreHandle_t s_mtx;
 static portMUX_TYPE s_spin = portMUX_INITIALIZER_UNLOCKED;
@@ -116,16 +117,16 @@ static uint8_t nearest_palette_index(uint16_t c565) {
 static inline void grid_put(int32_t gx, int32_t gy, uint8_t idx) {
     uint32_t cell = (uint32_t)gy * SNAP_LIWIDTH + (uint32_t)gx;
     uint32_t bpos = cell >> 1u;
-    uint8_t cur = s_packed[bpos];
+    uint8_t *at = &s_packed[bpos / SNAP_HALF][bpos % SNAP_HALF], cur = *at;
     if (cell & 1u) {
-        s_packed[bpos] = (uint8_t)((cur & 0xF0u) | (idx & 0x0Fu));
+        *at = (uint8_t)((cur & 0xF0u) | (idx & 0x0Fu));
     } else {
-        s_packed[bpos] = (uint8_t)((cur & 0x0Fu) | ((idx & 0x0Fu) << 4u));
+        *at = (uint8_t)((cur & 0x0Fu) | ((idx & 0x0Fu) << 4u));
     }
 }
 
 static inline uint8_t grid_get(uint32_t cell) {
-    uint8_t b = s_packed[cell >> 1u];
+    uint8_t b = s_packed[(cell >> 1u) / SNAP_HALF][(cell >> 1u) % SNAP_HALF];
     return (cell & 1u) ? (b & 0x0Fu) : ((b >> 4u) & 0x0Fu);
 }
 
@@ -287,8 +288,10 @@ static void emit_error_status(const char *reason) {
 }
 
 static void drop_grid(void) {
-    free(s_packed);
-    s_packed = NULL;
+    for (int i = 0; i < 2; i++) {
+        free(s_packed[i]);
+        s_packed[i] = NULL;
+    }
 }
 
 int screen_snap_request(void) {
@@ -306,8 +309,8 @@ int screen_snap_request(void) {
         // Make sure no stale BSP capture hook is attached; we exclusively own diagnostic capture.
         bsp_display_capture_end();
         cache_valid = 0;
-        s_packed = calloc(1, SNAP_PACK_BYTES);
-        if (!s_packed) { bsp_lvgl_unlock(); return 0; }
+        for (int i = 0; i < 2; i++) s_packed[i] = calloc(1, SNAP_HALF);
+        if (!s_packed[0] || !s_packed[1]) { drop_grid(); bsp_lvgl_unlock(); return 0; }
         s_area_count = 0;
 
         taskENTER_CRITICAL(&s_spin);

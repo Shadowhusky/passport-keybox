@@ -297,7 +297,7 @@ class HubRun:
         self.start()
 
     def start(self) -> None:
-        env = {**os.environ, "ANTHROPIC_BASE_URL": self.claude.url, "HOME": str(self.home.folder), "KEYBOX_DRY_RUN": "1", "KEYBOX_SPEED_TOOL": str(self.home.folder / "speed"), "KEYBOX_EYE_HELPER": str(self.home.folder / "eye"), "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "ANTHROPIC_BASE_URL": self.claude.url, "HOME": str(self.home.folder), "PATH": f"{self.home.folder}/.local/bin:{os.environ['PATH']}", "KEYBOX_DRY_RUN": "1", "KEYBOX_SPEED_TOOL": str(self.home.folder / "speed"), "KEYBOX_EYE_HELPER": str(self.home.folder / "eye"), "PYTHONUNBUFFERED": "1"}
         self.proc = subprocess.Popen([sys.executable, str(HERE / "keybox_hub.py"), "--http-port", str(self.http), "--link-port", str(self.link), "--port", str(self.usb)],
                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         threading.Thread(target=lambda out: [self.lines.append(line.rstrip()) for line in out], args=(self.proc.stdout,), daemon=True).start()
@@ -664,6 +664,163 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     key.unlink()
 
 
+class Hook:
+    """Claude Code, as far as keybox_hook.py can tell."""
+
+    def __init__(self, home: Home, n: int, event: str = "PermissionRequest", **given) -> None:
+        self.proc = subprocess.Popen([sys.executable, "-IS", str(HERE / "keybox_hook.py"), *(["stop"] if event == "Stop" else [])], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={"HOME": str(home.folder)})
+        self.proc.stdin.write(json.dumps({"session_id": home.key(n), "hook_event_name": event, **given}, indent=1).encode())
+        self.proc.stdin.close()
+        self.proc.stdin = None
+
+    def ends(self, timeout: float = 6) -> tuple[int, str, str] | None:
+        try:
+            out, err = self.proc.communicate(timeout=timeout)
+            return self.proc.returncode, out.decode(), err.decode()
+        except subprocess.TimeoutExpired:
+            return None
+
+    def decision(self) -> dict:
+        ended = self.ends()
+        return json.loads(ended[1])["hookSpecificOutput"]["decision"] if ended and ended[1] else {}
+
+
+def test_replies(run: HubRun, home: Home, badge: Badge) -> None:
+    key = home.key(2)[-8:]
+    nothing = (0, "", "")
+
+    def work() -> None:
+        home.write(2, home.asks("Go on"))
+        home.session(2, "busy")
+        badge.wait("agents", lambda m: ("Paint the door", "work") in names(m))
+
+    def asks(tool: str, **given) -> tuple[Hook, dict]:
+        home.session(2, "waiting")
+        hook = Hook(home, 2, tool_name=tool, tool_input=given)
+        badge.wait("event")
+        badge.send(t="get", id=key)
+        return hook, badge.wait("agent", lambda m: m.get("n")) or {}
+
+    began = time.monotonic()
+    check("`claude -p` never waits for the badge", Hook(home, 13, "Stop").ends(3) == nothing, f"{time.monotonic() - began:.2f} s")
+
+    work()
+    home.session(2, "waiting")
+    hook = Hook(home, 2, tool_name="Bash", tool_input={"command": "git push\n# done", "description": "Publish it"})
+    event = badge.wait("event")
+    check("a command that waits for a yes is announced", event and event["st"] == "ask" and "git push" in event["text"], str(event))
+    badge.send(t="get", id=key)
+    shown = badge.wait("agent", lambda m: m.get("n"))
+    check("all of the command is shown", shown and (shown["k"], shown["ask"], shown["text"]) == ("may", "Publish it", "git push\n# done"), str(shown))
+    badge.send(t="reply", n=shown["n"] + 1000, i=1)
+    did = badge.wait("did")
+    check("an answer to another question does nothing", did and not did["ok"] and hook.proc.poll() is None)
+    badge.send(t="reply", n=shown["n"], i=1)
+    check("yes", hook.decision() == {"behavior": "allow"})
+    check("the badge hears that it worked", badge.wait("did")["ok"])
+    badge.send(t="reply", n=shown["n"], i=1)
+    check("the same answer again is too late", badge.wait("did")["ok"] is False)
+
+    time.sleep(1.2)
+    home.session(2, "waiting")
+    hook = Hook(home, 2, tool_name="Bash", tool_input={"command": "rm -r old"})
+    event = badge.wait("event")
+    check("the next command is announced too, however quickly it comes", event and event["text"].endswith("rm -r old") and event["secs"] < 3600, str(event))
+    badge.send(t="get", id=key)
+    shown = badge.wait("agent", lambda m: m.get("n"))
+    badge.send(t="reply", n=shown["n"], i=0)
+    check("no", hook.decision().get("behavior") == "deny")
+
+    for name, command in (("a long command", "echo " + "x" * 700), ("a command with a hidden character", "echo a\u202eb"), ("a command that grows in a message", '"' * 590)):
+        work()
+        hook, shown = asks("Bash", command=command)
+        badge.send(t="reply", n=shown["n"], i=1)
+        did = badge.wait("did")
+        check(f"{name} cannot be allowed from the badge", shown["k"] == "say" and shown["long"] and not did["ok"] and hook.proc.poll() is None)
+        home.session(2, "busy")
+        check("answered in the terminal, so the hook ends", hook.ends() == nothing)
+
+    work()
+    questions = [{"question": "Which blue?", "options": [{"label": "Dark"}, {"label": "Light"}]}, {"question": "How many coats?", "options": [{"label": "1"}, {"label": "2"}]}]
+    hook, shown = asks("AskUserQuestion", questions=questions)
+    check("a question with its options", (shown["k"], shown["text"], shown["o"]) == ("pick", "Which blue?", ["Dark", "Light"]), str(shown))
+    badge.send(t="reply", n=shown["n"], i=1)
+    second = badge.wait("agent", lambda m: m.get("n"))
+    check("then the next one", second["text"] == "How many coats?" and second["n"] != shown["n"] and hook.proc.poll() is None)
+    badge.send(t="reply", n=second["n"], i=0)
+    answer = hook.decision()
+    check("both answers arrive", answer.get("updatedInput") == {"questions": questions, "answers": {"Which blue?": "Light", "How many coats?": "1"}}, str(answer))
+
+    def speaks(number: int) -> dict | None:
+        badge.send(t="rec", on=True, to="reply", n=number)
+        badge.speak(audio)
+        badge.send(t="rec", on=False)
+        return badge.wait("said", timeout=40)
+
+    audio = spoken(home.folder, "Samantha", "Use the dark blue and paint the window as well.")
+    work()
+    home.write(2, home.says("Done. Shall I go on?"))
+    home.session(2, "idle")
+    older = Hook(home, 2, "Stop")
+    time.sleep(0.5)
+    hook = Hook(home, 2, "Stop")
+    check("a newer turn lets go of the older one", older.ends() == nothing)
+    badge.send(t="get", id=key)
+    shown = badge.wait("agent", lambda m: m.get("n"))
+    said = speaks(shown["n"])
+    check("spoken words come back before they are sent", said and said["how"] == "check" and "dark blue" in said["text"].lower() and hook.proc.poll() is None, str(said))
+    badge.send(t="reply", n=shown["n"])
+    sent = badge.wait("said")
+    code, out, err = hook.ends() or (0, "", "")
+    check("then they wake the session", sent["how"] == "sent" and code == 2 and not out and said["text"] in err, err)
+    badge.send(t="reply", n=shown["n"])
+    check("and are sent once", badge.wait("said")["how"] == "gone")
+
+    tool = home.folder / ".local/bin/codex"
+    tool.parent.mkdir(parents=True)
+    tool.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{home.folder}/codex.txt"\n')
+    tool.chmod(0o755)
+    badge.send(t="get", id=home.key(7)[-8:])
+    shown = badge.wait("agent", lambda m: m.get("n") and m["id"] == home.key(7)[-8:])
+    said = speaks(shown["n"])
+    badge.send(t="reply", n=shown["n"])
+    until(lambda: (home.folder / "codex.txt").exists())
+    home.rollout(7, {"type": "task_started", "started_at": int(time.time())})
+    sent = badge.wait("said", timeout=12)
+    check("Codex gets them through its queue", sent["how"] == "sent" and (home.folder / "codex.txt").read_text().splitlines() == ["queue", "--thread", home.key(7), f"--message={said['text']}"], str(sent))
+
+
+def test_settings() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder)
+        real = home / "dotfiles.json"
+        (home / ".claude").mkdir()
+        (home / ".claude/settings.json").symlink_to(real)
+        mine = {"model": "大", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}, "theme": "dark"}
+        before = json.dumps(mine, indent=4, ensure_ascii=False) + "\n"
+        real.write_text(before)
+
+        def switch(to: str) -> str:
+            return subprocess.run([sys.executable, str(HERE / "keybox_cli.py"), "agents", to], env={**os.environ, "HOME": folder}, capture_output=True, text=True).stdout
+
+        switch("on")
+        once = real.read_text()
+        now = json.loads(once)
+        check("agents on: adds two hooks and keeps the rest", now["model"] == "大" and now["hooks"]["Stop"][0] == mine["hooks"]["Stop"][0] and len(now["hooks"]["Stop"]) == 2 and len(now["hooks"]["PermissionRequest"]) == 1)
+        switch("on")
+        check("agents on, twice: the same", real.read_text() == once)
+        hook = now["hooks"]["Stop"][1]["hooks"][0]
+        ended = subprocess.run([hook["command"], *hook["args"]], input=b"{}", env={"HOME": folder}, capture_output=True, timeout=10)
+        gone = subprocess.run([hook["command"], *hook["args"][:3], "/nowhere/keybox_hook.py", "stop"], input=b"{}", capture_output=True, timeout=10)
+        check("no hub, or KeyBox deleted: the hook ends without a word", all((one.returncode, one.stdout, one.stderr) == (0, b"", b"") for one in (ended, gone)))
+        switch("off")
+        check("agents off: the file is as it was", real.read_text() == before and (home / ".claude/settings.json").is_symlink())
+        real.write_text("{ not json")
+        switch("on")
+        check("a file that cannot be read is left alone", real.read_text() == "{ not json")
+
+
 def test_keys(run: HubRun, badge: Badge) -> None:
     start = len(run.lines)
     badge.send(t="hid", l=["K 2 4", "K 0 0", "C 233", "M 0 3 0 0", "T aGk=", "K 2 4; rm", "Q", 7])
@@ -785,6 +942,8 @@ def main() -> None:
         badge = test_agents(run, home)
         test_speech(run, home, badge)
         test_harmless()
+        test_replies(run, home, badge)
+        test_settings()
         test_assistant(run, home, badge)
         test_tools(run, badge)
         test_keys(run, badge)

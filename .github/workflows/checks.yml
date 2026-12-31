@@ -19,7 +19,7 @@ jobs:
       - name: Typing engine
         run: python tests/run_hid_sim.py
       - name: Every page, both languages
-        run: python tools/sim/run.py tools/sim/pages.txt tools/sim/faces.txt tools/sim/assistant.txt tools/sim/tools.txt tools/sim/flows.txt tools/sim/stress.txt > pages.log || { grep PROBLEM pages.log; exit 1; }
+        run: python tools/sim/run.py tools/sim/pages.txt tools/sim/faces.txt tools/sim/assistant.txt tools/sim/answers.txt tools/sim/tools.txt tools/sim/flows.txt tools/sim/stress.txt > pages.log || { grep PROBLEM pages.log; exit 1; }
       - name: Installer
         run: python tests/test_install.py
   firmware:

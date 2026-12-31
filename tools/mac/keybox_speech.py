@@ -54,6 +54,7 @@ MULAW = _mulaw_table()
 
 class Recording:
     def __init__(self, purpose: str) -> None:
+        self.number = None          # of the question that a "reply" answers
         self.purpose = purpose
         self.stop = threading.Event()         # set when the badge no longer waits for it
         self.samples = array.array("h")

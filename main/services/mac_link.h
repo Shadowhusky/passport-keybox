@@ -34,7 +34,15 @@ typedef struct {
 } link_today_t;
 
 typedef struct { link_agent_t who; uint32_t secs; char text[204]; } link_alert_t;
-typedef struct { link_agent_t who; char ask[164], text[648]; } link_detail_t;
+enum { REPLY_NONE, REPLY_SAY, REPLY_PICK, REPLY_MAY };    // how the badge can answer a session: with words, one of its options, yes or no
+enum { LINK_MAX_OPTIONS = 4 };
+typedef struct {
+    link_agent_t who;
+    char ask[164], text[648];    // REPLY_MAY: what for, and all that would run
+    int n, reply, options;       // n: number of the question
+    bool too_long;               // it wants a yes or no, but does not fit the screen
+    char option[LINK_MAX_OPTIONS][60];
+} link_detail_t;
 typedef struct { uint8_t state; float down, up; int ms, mb; } link_speed_t;     // Mbit/s
 typedef struct { bool ok; char err[8], text[332]; } link_clip_t;
 typedef struct { int cpu, mem, disk, count; struct { char name[32]; float cpu; } top[3]; } link_stats_t;   // percent of the whole Mac; free GB
@@ -60,15 +68,19 @@ void link_forget_pairing_cache(void);             // the saved token changed
 int  link_agents(link_agent_t out[LINK_MAX_AGENTS], int count[AGENT_STATES]);
 bool link_today(link_today_t *out);
 uint32_t link_alert(link_alert_t *out);           // these return a number that grows with every message
-uint32_t link_detail(link_detail_t *out);
+uint32_t link_details(void);
+bool link_detail(const char *id, link_detail_t *out);   // false when the newest one is of another session
 uint32_t link_said(link_said_t *out);
 uint32_t link_eye(link_eye_t *out);               // what the assistant sees of the Mac's screen
 bool link_eye_row(int y, uint8_t row[15]);        // 1 bit per pixel, most significant first, 1 = white
 void link_eye_forget(void);
 
 bool link_ask_detail(const char *id);
-enum { TALK_TO_TYPE, TALK_TO_NOTE, TALK_TO_ASK };
-bool link_talk_start(int purpose);
+enum { TALK_TO_TYPE, TALK_TO_NOTE, TALK_TO_ASK, TALK_TO_REPLY };
+bool link_talk_start(int purpose, int question);  // the question only for TALK_TO_REPLY
+bool link_reply(int question, int choice);        // an option, or 1 = yes and 0 = no
+bool link_reply_spoken(int question);             // what was just said
+uint32_t link_replied(bool *ok);                  // whether the last choice reached the session
 bool link_can_ask(void);                          // the hub has a key for the assistant
 bool link_may(int question, bool ok, bool shown);   // not shown: the command does not fit the screen
 uint32_t link_order(link_order_t *out);

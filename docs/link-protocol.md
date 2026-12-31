@@ -34,9 +34,11 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 | `{"t":"agents","work":n,"list":[{"id","app","name","st","at"}]}` | up to 8, on every change and after `hello` |
 | `{"t":"event","id","name","st","secs","text"}` | one agent just changed; the badge decides whether to interrupt |
 | `{"t":"agent","id","name","st","at","ask","text"}` | answer to `get`; `ask` = the last request (≤ 160 bytes), `text` = the last message (≤ 640 bytes) |
+| `{"t":"agent",…,"n","k":"say|pick|may","o":["label"],"long":true}` | the same, for a session that the badge can answer. `n` = number of the question, new after every answer. `say`: only words; `pick`: `text` is the question, `o` its 2 to 4 options (≤ 56 bytes each); `may`: `text` is all that would run (≤ 600 bytes, never shortened), `ask` what for. `long`: it wants a yes or no, but is too long or has hidden characters. Sent again without being asked when the open question of this session changes |
+| `{"t":"said","ok":true,"how":"check","text"}`, then `"sent"` or `"later"` | a spoken answer, to be read before it is sent; it reached the session, or waits until that Codex session is opened |
 | `{"t":"today","cal":"ok|off|denied","events":[{"at","end","name","where"}],"wx":{"temp","high","low","code","rain"}}` | up to 4 events from now to the end of tomorrow; `wx` missing without a city; `rain` = epoch when rain starts within 12 h, or 0 |
 | `{"t":"said","ok":true,"how":"typed|copied|note","text"}` | what was heard (≤ 600 bytes) |
-| `{"t":"said","ok":false,"err":"silence|model|failed|key|credit|busy|net"}` | the last four only from the assistant |
+| `{"t":"said","ok":false,"err":"silence|model|failed|gone|key|credit|busy|net"}` | `gone`: the question was answered already; the last four only from the assistant |
 | `{"t":"said","ok":true,"how":"heard|step","text","i"}` | the assistant: what it understood; what it is doing now. `i` = steps on the screen so far. While it works, a `step` or `eye` comes at least every 12 s; the badge gives up after 45 s without one |
 | `{"t":"eye","w":96,"h":54,"d","x","y"}` | the assistant works on the Mac's screen: a picture of it, 1 bit per pixel, rows filled up to bytes, highest bit first, base64; `h` ≤ 60. `x`,`y` = where it points, in these pixels, or missing. Without `d` only the point moves |
 | `{"t":"said","ok":true,"how":"may","n","text","cmd"}` | it asks before it runs `cmd` (≤ 230 bytes, never shortened); `text` = what for. No answer in 60 s means no |
@@ -45,7 +47,7 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 | `{"t":"ask","n","a":"names","k":"totp|vault|macro|http|wake"}` | the names of saved entries, never their contents |
 | `{"t":"ask","n","a":"press","k":"http|wake|macro","i"}`, `{…,"k":"keys","spec"}` | press a saved button or a key combination |
 | `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts"}` | start a countdown; change settings |
-| `{"t":"did","a":"vol_up","ok":true}` | answer to `do` |
+| `{"t":"did","a":"vol_up","ok":true}` | answer to `do`; with `"a":"reply"`, to a `reply` that chose something |
 | `{"t":"speed","st":"run","down","up"}` | a speed test is running, 2 to 3 times a second; Mbit/s of the Mac's connection |
 | `{"t":"speed","st":"done|fail","down","up","ms","mb"}` | the result; `ms` = idle delay, `mb` = roughly how much data it used |
 | `{"t":"clip","ok":true,"text"}` | the copied text, at most 330 bytes |
@@ -63,10 +65,11 @@ Order in `list`: ask, work, limit, done, idle; newest first.
 |---|---|
 | `{"t":"hello","fw":"2.0.0","lang":"zh"}` | |
 | `{"t":"get","id"}` | details of one agent; also marks it as seen |
-| `{"t":"rec","on":true,"to":"type|note|ask"}` | audio follows; `ask` is for the assistant, and the same as `type` without a key |
+| `{"t":"rec","on":true,"to":"type|note|ask|reply","n"}` | audio follows; `reply` is for the question `n`; `ask` is for the assistant, and the same as `type` without a key |
 | `{"t":"rec","on":false}` | done speaking: transcribe |
 | `{"t":"rec","on":false,"drop":true}` | forget it; also stops the assistant and the command it runs |
 | `{"t":"may","n","ok","shown"}` | answer to `may`; `shown` is false when the command did not fit the screen |
+| `{"t":"reply","n","i"}` | answer to the question `n` of a session: option `i`, or 1 = allow once and 0 = refuse. Without `i`: send what was just said. The hub takes a yes only for a command that it has shown in full |
 | `{"t":"ans","n","ok","err","l":[[slot,"name"]]}` | answer to `ask`. The badge only does what `ask` says while somebody waits on the talk page |
 | `{"t":"hid","l":["K 2 4","K 0 0"]}` | Wi-Fi only: the same lines as `KBHID` on USB, up to 24, in order. The hub plays them through the helper like `KBHID` |
 | `{"t":"tool","a"}` | `speed`, `stop` (the speed test), `clip`, `stats` |

@@ -45,6 +45,7 @@ int  faces_every(void);                       // milliseconds between two pictur
 void spin_icon(const char *icon, int cx, int cy, int scale, uint32_t age_ms);   // on the canvas of fx.h
 int  faces_talk_flags(void);                  // what a held OK on the home screen listens for
 bool face_live_asking(void);                  // the assistant works on something said here
+bool face_live_reply(void);                   // a session waits for an answer: a held OK speaks it
 bool face_live_talk_on(void);                 // an answer is shown: a held OK continues the conversation
 void lab_timer_start(int seconds);
 void assistant_tick(uint32_t now_ms);          // does what the assistant on the Mac wants of the badge

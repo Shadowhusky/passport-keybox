@@ -322,7 +322,7 @@ class Tail:
 
 class Agent:
     def __init__(self, key: str, app: str, name: str) -> None:
-        self.id = key[-8:]
+        self.key, self.id = key, key[-8:]
         self.app, self.name = app, name
         self.st = ""
         self.at = self.began = 0.0
@@ -350,6 +350,7 @@ class AgentWatch:
         self.codex_index = home / ".codex" / "session_index.jsonl"
         self.agents: dict[str, Agent] = {}
         self.events: list[dict] = []
+        self.asking: dict[str, str] = {}        # what sessions want to do and may not yet, by id. Their files do not say it
         self.seen: dict[str, float] = {}
         self._infos: dict[Path, tuple] = {}
         self._pids: dict[tuple, bool] = {}
@@ -478,11 +479,14 @@ class AgentWatch:
         changed = float(info.get("statusUpdatedAt") or info.get("startedAt") or 0) / 1000
         before = self.agents.get(agent.id)
         last = max(talk.text_at, talk.ask_at) if talk.text or talk.error else talk.ask_at
+        permission = self.asking.get(agent.id, "")
+        if "wait" in status and not talk.pending and not permission and before and before.st == "work" and now - changed < SETTLE:
+            status = ""             # its hook tells within a moment what it wants
         if status == "busy" or "wait" in status:
             if talk.pending or "wait" in status:
                 asked, question = max(talk.pending.values()) if talk.pending else (changed, "")
                 agent.st, agent.at, agent.is_open = "ask", asked or changed, True
-                agent.text = question or talk.text
+                agent.text = question or permission or talk.text
                 agent.began = before.began if before else changed
             else:
                 agent.st, agent.at, agent.text = "work", changed or now, talk.text
@@ -608,11 +612,12 @@ class AgentWatch:
                 continue
             before = self.agents.get(agent.id)
             is_new = agent.st == "limit" or agent.at >= before.began - 2 if before else False
-            if is_new and before.st == "work" and agent.st in ("ask", "done", "limit"):
+            asks_again = agent.is_open and bool(before) and (not before.is_open or agent.at > before.at)
+            if is_new and (before.st == "work" and agent.st in ("ask", "done", "limit") or asks_again):
                 end = now if agent.st == "limit" else agent.at
                 self.events.append({
                     "t": "event", "id": agent.id, "name": cut(agent.name, 60), "st": agent.st,
-                    "secs": max(0, int(end - (agent.began or before.began))), "text": self._shown(agent, 240),
+                    "secs": max(0, int(end - (agent.began or before.began or end))), "text": self._shown(agent, 240),
                 })
             current[agent.id] = agent
         self.agents = current
@@ -640,12 +645,12 @@ class AgentWatch:
             {"id": a.id, "app": a.app, "name": cut(a.name, 60), "st": a.st, "at": int(a.at),
              **({"v": a.busy} if a.busy and a.st == "work" else {})} for a in ordered[:LIST_MAX]]}
 
-    def detail_message(self, key: str) -> dict | None:
+    def detail_message(self, key: str, is_read: bool = True) -> dict | None:
         agent = self.agents.get(key)
         if not agent:
             return None
         message = {"t": "agent", "id": agent.id, "name": cut(agent.name, 60), "st": agent.st, "at": int(agent.at),
                    "ask": cut(one_line(agent.ask), 160, "…"), "text": self._shown(agent, 640)}
-        if agent.st in ("done", "ask") and not agent.is_open:
+        if is_read and agent.st in ("done", "ask") and not agent.is_open:
             self.seen[agent.id] = agent.at
         return message

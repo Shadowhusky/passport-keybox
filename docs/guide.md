@@ -42,6 +42,15 @@ Wi-Fi and Bluetooth take turns, because the chip does not have the memory for bo
 UP and DOWN flip through three faces, then the menu.
 
 - **Agents**: every Claude Code and Codex session on your Mac, which ones work, for how long, and which ones wait. OK opens the list, OK again shows what you asked and the last words of the answer. When an agent asks something, or a job of a minute or more is done, the badge chimes and shows it. Settings, Agent alerts limits this to questions or turns it off.
+  - **Answer from the badge**: open the session, then
+    - a question with options: Up and Down move, OK sends the marked one;
+    - a command that needs your yes: the badge shows the whole command. OK allows it this once, Down refuses, Up leaves it for later;
+    - anything else, or an answer in your own words: hold OK, speak, let go. You see the text first, and OK sends it.
+
+    The question stays open on the Mac as well, and the first answer counts. The badge never says "always allow". A command that does not fit on one screen can only be refused or allowed on the Mac.
+  - Codex sessions take a spoken answer at once. For Claude Code, run `keybox agents on`: it adds two hooks to `~/.claude/settings.json`, changes nothing else and keeps a copy of the file. `keybox agents off` takes them out. They do nothing while the hub is off, and `claude -p` is left alone.
+  - Not from the badge: Codex's own questions about commands, and accepting a plan of Claude Code. You can speak an answer to the plan, and Claude goes on planning with it.
+  - Whoever holds the badge can answer. Leave this off if other people carry it around.
 - **Today**: the time, your next events, and when rain starts. Five minutes before an event the badge tells you. Both parts are off until you turn them on: `keybox hub-set --calendar on` and `keybox hub-set --city London`.
 - **Pass**: your name, one line and a QR code. Fill it in on the web page, or with `keybox pass --name "Sam Lee" --line "Makes things" --link https://example.com`.
 - **Voice assistant**: hold OK on the home screen, say what you want in Chinese or English, let go. Claude does it: "open GitHub and start a five minute timer", "which app uses the most memory", "show me the code for GitHub", "turn on the desk lamp", "what are my agents doing", "type: see you at three", "note: send the contract by Friday". Hold OK on the answer to go on. Up or Down stops it.
@@ -109,6 +118,7 @@ keybox backup -o ~/Desktop/keybox.json             # plain text, contains your s
 keybox restore ~/Desktop/keybox.json
 keybox pair-reset                                  # forgets paired computers
 keybox snap -o screen.png                          # picture of the screen
+keybox agents on                                   # lets the badge answer Claude Code; off undoes it
 keybox hub-status                                  # what is connected, allowed and turned on
 ```
 

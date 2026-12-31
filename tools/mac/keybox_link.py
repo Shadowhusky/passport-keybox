@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import struct
+import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -64,6 +65,11 @@ def cut(text: str, limit: int, mark: str = "") -> str:
         return text
     kept = raw[:limit - len(mark.encode("utf-8"))].decode("utf-8", "ignore")
     return re.sub("[\u200d\ufe0f]+$", "", kept).rstrip() + mark
+
+
+def hides_something(text: str) -> bool:
+    """Whether it has characters that a screen does not show."""
+    return any(unicodedata.category(letter) in ("Cc", "Cf") and letter != "\n" for letter in text)
 
 
 def pack(message: dict) -> bytes:

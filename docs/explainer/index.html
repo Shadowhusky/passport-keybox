@@ -145,11 +145,11 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 <li><b><span class="en">Put KeyBox on the badge.</span><span class="zh">把 KeyBox 装进胸牌。</span></b> <span class="en">Plug the badge into the Mac first. The installer makes a backup, then adds KeyBox next to the original system.</span><span class="zh">先用数据线把胸牌接到 Mac。安装程序会先备份，再把 KeyBox 装到原厂系统旁边。</span><br><code>git clone https://github.com/Shadowhusky/passport-keybox</code><br><code>cd passport-keybox</code><br><code>./setup.sh</code><br><code>keybox install</code></li>
 <li><b><span class="en">Pair it with your Mac, once.</span><span class="zh">和 Mac 配对，一次就好。</span></b> <span class="en">Leave the cable in for this.</span><span class="zh">数据线先别拔。</span><br><code>keybox link-mac</code></li>
 <li><b><span class="en">Start the hub at every login.</span><span class="zh">让 hub 每次登录自动启动。</span></b> <span class="en">Allow it under Accessibility, so that it can type.</span><span class="zh">在“辅助功能”里允许它，它才能打字。</span><br><code>keybox hub-install</code></li>
-<li><b><span class="en">Turn on what you want.</span><span class="zh">想用什么，就打开什么。</span></b> <span class="en">The assistant, the calendar, the weather.</span><span class="zh">语音助手、日历、天气。</span><br><code>keybox hub-set --ai-key</code><br><code>keybox hub-set --calendar on</code><br><code>keybox hub-set --city London</code></li>
+<li><b><span class="en">Turn on what you want.</span><span class="zh">想用什么，就打开什么。</span></b> <span class="en">Answers from the badge, the assistant, the calendar, the weather.</span><span class="zh">用胸牌回答 Agent、语音助手、日历、天气。</span><br><code>keybox agents on</code><br><code>keybox hub-set --ai-key</code><br><code>keybox hub-set --calendar on</code><br><code>keybox hub-set --city London</code></li>
 </ol><p style="margin-top:32px"><a class="go box px" href="https://github.com/Shadowhusky/passport-keybox"><span class="en">Code and README</span><span class="zh">代码和说明</span></a></p></div></div></section>
 </main>
 <footer class="band"><div class="in"><img class="dog" style="--n:112;margin:0" src="art/asleep.png" alt="" width="112" height="65">
-<p><span class="en">KeyBox 3.1.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.1.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
+<p><span class="en">KeyBox 3.2.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.2.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
 <script>
 const film=()=>{const v=document.getElementById('vid'),l=zh?'zh':'en';if(v.dataset.l===l)return;v.dataset.l=l;v.poster=`art/film.${l}.webp`;v.src=`film/keybox-${l}.mp4`;v.setAttribute('aria-label',zh?'KeyBox 短片，39 秒':'KeyBox film, 39 seconds')}
 document.getElementById('vid').onerror=()=>document.getElementById('film').remove()
@@ -161,11 +161,12 @@ film()
 const $=i=>document.getElementById(i),root=document.documentElement
 const L=(e,z)=>`<span class="en">${e}</span><span class="zh">${z}</span>`
 
-// Page of the badge (-1 alert, -2 assistant example, -3 speak to type), its parameter, Wi-Fi or Bluetooth, label, text.
+// Page of the badge (-1 alert, -2 assistant example, -3 speak to type, -4 a session that waits), its parameter, Wi-Fi or Bluetooth, label, text.
 const F=[
 {tab:['Agents','Agent'],head:['Who works, who waits for you','谁在干活，谁在等你'],to:[
  [1,0,1,'Home screen','主屏','Every Claude Code and Codex session on your Mac, and how long each one has been at it.','Mac 上的 Claude Code 和 Codex 会话都在这里，干了多久也看得到。'],
- [-1,0,1,'It needs you','有事找你','An agent has a question. The badge chimes and shows it. Press OK to read more.','有 Agent 要问你，胸牌响一声，把问题显示出来。按确定键看详情。'],
+ [-1,0,1,'It needs you','有事找你','An agent has a question. The badge chimes and shows it. Press OK, pick an answer with Up and Down, and press OK again. Or hold OK and say it.','有 Agent 要问你，胸牌响一声，把问题显示出来。按确定键打开，用上下键选答案，再按确定键发出去。也可以按住确定键，直接说。'],
+ [-4,3,1,'It wants a yes','等你点头','An agent may not run a command without you. The badge shows all of it. OK allows it once, Down refuses.','有条命令要你同意才能运行，胸牌会把整条命令显示出来。按确定键允许这一次，按下键拒绝。'],
  [-1,3,1,'It is done','干完了','A longer job has ended, and you see its last words. Settings can turn these calls off.','费时的活干完了，也会叫你，还能看到它最后说的话。不想被打扰，可以在设置里关掉。'],
  [16,0,1,'The list','会话列表','Pick one to see what you asked and what it answered last.','选一个，看看你让它做什么、它最后怎么回的。']]},
 {tab:['Voice','语音'],head:['Say it, and your Mac does it','动动嘴，Mac 就去做'],to:[
@@ -225,9 +226,12 @@ const event=line=>{const m=line.trim().match(/^(hid: )?(\S+) ?([\s\S]*)$/);if(!m
  else if(k==='media')say(['Media key','媒体键'],MEDIA[v]||same(v))
  else if(k==='mouse'){const[x,y,w]=v.split(' ').map(Number);px=Math.max(-160,Math.min(20,px+x));py=Math.max(-24,Math.min(12,py+y));$('ptr').style.transform=`translate(${px}px,${py}px)`;say(['Mouse','鼠标'],w?['Scrolling','滚动']:['Pointer moves','指针移动']);$('mon').classList.add('mouse')}
  else if(k==='click'){say(['Mouse','鼠标'],v==='1'?['Click','单击']:['Right click','右键']);$('mon').classList.add('mouse')}
+ else if(k==='reply'){if(!v.endsWith('spoken'))say(['On your Mac','你的 Mac 上'],/^43/.test(v)?v.endsWith('1')?['The agent runs the command','Agent 开始运行这条命令']:['The agent does not run it','Agent 不运行这条命令']:['The agent has your answer and goes on','Agent 收到回答，接着干活'])}
+ else if(k==='said'&&v.startsWith('check'))say(['Nothing is sent yet','还没有发出去'],['Read it on the badge first, then press OK','先在胸牌上看一遍，再按确定键'])
+ else if(k==='said'&&v==='sent')say(['On your Mac','你的 Mac 上'],['The agent has your answer and goes on','Agent 收到回答，接着干活'])
  else if(k==='said')say(v.startsWith('note')?['Saved to your notes','存进了笔记']:['Typed where the cursor is','打在了光标处'],[v.slice(v.indexOf(' ')+1)],1)
  else if(k==='link'){
-  if(v.startsWith('talk to=')){script++;asking=v.endsWith('2');say(['Your Mac listens','Mac 在听'],['This page records nothing. The words are an example.','这个网页不录音，下面的话是示例。'])}
+  if(v.startsWith('talk to=')){script++;asking=/to=2\b/.test(v);say(['Your Mac listens','Mac 在听'],['This page records nothing. The words are an example.','这个网页不录音，下面的话是示例。'])}
   else if(v==='talk stop drop=1'){script++;idle()}
   else if(v==='talk stop drop=0'&&asking)setTimeout(assist,0)}
  else if(k==='may'){const f=answer;answer=null;f&&f(/yes/.test(v))}
@@ -275,8 +279,9 @@ const setLang=()=>{root.classList.toggle('zhon',zh);root.lang=zh?'zh-CN':'en';if
 const turnLang=()=>{zh=!zh;setLang();try{localStorage.setItem('keybox-lang',zh?'zh':'en');const u=new URL(location.href);if(u.searchParams.has('lang')){u.searchParams.delete('lang');history.replaceState(null,'',u)}}catch{}}
 const where=()=>at===1?'1,'+M._web_sel():''+at
 const follow=()=>{const now=where();if(now===spot)return;spot=now;if(performance.now()-pressed>1500)return
+ if(at===54&&F[tab]?.to[chip]&&[-1,-4].includes(F[tab].to[chip][0]))return
  const t=at===1?HOME[Math.min(M._web_sel(),3)]:owner(at),old=tab===t?F[t].to[chip]:null
- if(old&&(old[0]===at&&at!==1||old[0]===-1&&at===53||old[0]<-1&&at===54))return
+ if(old&&(old[0]===at&&at!==1||old[0]===-1&&at===53||(old[0]===-1||old[0]===-4)&&at===52||old[0]<-1&&at===54))return
  show(t,at===54?0:F[t].to.findIndex(x=>at===1?x[0]===1:x[0]===at))}
 size();idle()
 ;(window.makeBadge?makeBadge({print:event,printErr(){}}):Promise.reject()).then(m=>{
@@ -296,6 +301,7 @@ const open=x=>{if(!M)return;const[p,a,w]=x;stop();script++;answer=null
  M._web_ai(p===-3?0:1);if(w!==wifi){M._web_radio(w);wifi=w}
  idle()
  if(p===-1)M._web_alert(a)
+ else if(p===-4)M._web_answer(a)
  else if(p<-1){round=0;M._web_open(1,0);run=setTimeout(()=>{$('k2').classList.add('down');press(2,2);run=setTimeout(()=>{stop();press(2,4)},2400)},600)}
  else M._web_open(p,a)
  at=p<0?1:p;spot=null;pressed=-9e9}

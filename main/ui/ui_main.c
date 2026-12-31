@@ -366,6 +366,7 @@ void ui_handle_action(int kind, int btn) {
 
     if (kind == KB_ACT_LONG && btn == KB_BTN_OK) {
         if (g_ui.page == PG_TALK && face_live_talk_on()) return;
+        if (g_ui.page == PG_AGENT && face_live_reply()) return;
         if (speak) ui_open_from_item(PG_TALK, faces_talk_flags());
         else ui_go_back();
         return;

@@ -235,6 +235,7 @@ def hub_status() -> None:
     weather = "on" if hub["weather"] else (f"no answer yet {hub['weather_error']}".strip() if hub["city"] else "off")
     print(f"Badge:    {' and '.join(links) or 'not connected'}{cable}")
     print(f"Agents:   {agents['work']} working, {agents['ask']} waiting for you, {agents['done']} done, {agents['limit']} out of quota, {agents['idle']} idle")
+    print(f"Answers:  {'from the badge too' if hub.get('answers') else 'on the Mac only (keybox agents on)'}")
     print(f"Typing:   {'allowed' if hub['can_type'] else 'not allowed (System Settings, Privacy & Security, Accessibility)'}")
     print(f"Speech:   {hub['speech_model'] or 'off, no model found'}")
     print(f"Voice:    {hub.get('assistant') or 'types what you say, no assistant (keybox hub-set --ai-key)'}")
@@ -242,6 +243,24 @@ def hub_status() -> None:
         print(f"Screen:   {'the assistant can see it' if hub.get('sees_screen') else 'not allowed (System Settings, Privacy & Security, Screen & System Audio Recording)'}")
     print(f"Calendar: {calendar}")
     print(f"Weather:  {weather}")
+
+
+def agents_command(a: argparse.Namespace) -> None:
+    import keybox_settings
+    wanted = a.rest[0] if a.rest else ""
+    if wanted not in ("", "on", "off"):
+        raise SystemExit("Usage: keybox agents [on|off]")
+    if wanted:
+        try:
+            is_new = keybox_settings.switch(wanted == "on")
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"{keybox_settings.SETTINGS} was not changed: {error}")
+        if is_new and keybox_settings.BACKUP.exists():
+            print(f"The settings as they were: {keybox_settings.BACKUP}")
+    if keybox_settings.is_on():
+        print("The badge can answer Claude Code. `keybox agents off` takes this out of its settings again.")
+    else:
+        print("The badge shows what Claude Code asks, and you answer on the Mac. `keybox agents on` lets the badge answer.")
 
 
 def hub_plist() -> bytes:
@@ -443,7 +462,7 @@ def build_command(a: argparse.Namespace) -> dict:
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keybox",
-        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, hub-set, hub-status, hub-install, hub-uninstall, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
+        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, hub-set, hub-status, hub-install, hub-uninstall, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
     )
     p.add_argument("verb", help="Action verb")
     p.add_argument("rest", nargs="*", help="Positional arguments for that verb")
@@ -489,6 +508,9 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         return "done"
     if cmd == "hub":
         run_hub(args.port)
+        return "done"
+    if cmd == "agents":
+        agents_command(args)
         return "done"
     if cmd == "hub-set":
         hub_set(args)

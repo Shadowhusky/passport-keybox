@@ -80,7 +80,9 @@ static void stream(int y, int h, float mbps, uint32_t now) {
         uint32_t k = fx_hash((uint32_t)i + 5u);
         int own = pace * (60 + (int)(k % 80u)) / 100, len = 1 + own / 28;
         int x = 119 - (int)((now * (uint32_t)own / 1000u + (k >> 9)) % 128u);
-        for (int j = 0; j < len; j++) fx_dot(x + j, y + (int)((k >> 20) % (uint32_t)h), j ? FX_GREY : FX_WHITE);
+        for (int j = 0; j < len; j++) {
+            if (x + j >= 9 && x + j < 111) fx_dot(x + j, y + (int)((k >> 20) % (uint32_t)h), j ? FX_GREY : FX_WHITE);
+        }
     }
 }
 

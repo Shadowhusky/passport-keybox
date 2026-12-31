@@ -58,8 +58,8 @@ static struct {
     link_speed_t speed;
     link_clip_t clip;
     link_stats_t stats;
-    uint32_t alerts, details, saids, eyes, orders, dids, speeds, clips, stat_count;
-    bool did_ok;
+    uint32_t alerts, details, saids, eyes, orders, dids, replies, speeds, clips, stat_count;
+    bool did_ok, replied_ok;
 } s_hub;
 
 static volatile bool s_usb_greet;                                   // a hub on the cable waits for our hello
@@ -223,6 +223,25 @@ static void take_stats(const cJSON *m) {
     s_hub.stat_count++;
 }
 
+static void take_detail(const cJSON *m) {
+    link_detail_t *d = &s_hub.detail;
+    const char *kind = text(m, "k"), *words = text(m, "text");
+    read_agent(m, &d->who);
+    ui_utf8_copy(d->ask, sizeof(d->ask), text(m, "ask"));
+    ui_utf8_copy(d->text, sizeof(d->text), words);
+    d->n = whole(m, "n");
+    d->reply = !d->n ? REPLY_NONE : strcmp(kind, "may") == 0 ? REPLY_MAY : strcmp(kind, "pick") == 0 ? REPLY_PICK : REPLY_SAY;
+    d->too_long = yes(m, "long");
+    if (d->reply == REPLY_MAY && strcmp(d->text, words) != 0) { d->reply = REPLY_SAY; d->too_long = true; }
+    d->options = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(m, "o")) {
+        if (d->options == LINK_MAX_OPTIONS) break;
+        ui_utf8_copy(d->option[d->options++], sizeof(d->option[0]), cJSON_IsString(it) ? it->valuestring : "");
+    }
+    s_hub.details++;
+}
+
 static void take_said(const cJSON *m) {
     link_said_t *s = &s_hub.said;
     s->ok = yes(m, "ok");
@@ -288,10 +307,7 @@ static void take(const cJSON *m) {
     else if (strcmp(t, "clip") == 0) take_clip(m);
     else if (strcmp(t, "stats") == 0) take_stats(m);
     else if (strcmp(t, "agent") == 0) {
-        read_agent(m, &s_hub.detail.who);
-        ui_utf8_copy(s_hub.detail.ask, sizeof(s_hub.detail.ask), text(m, "ask"));
-        ui_utf8_copy(s_hub.detail.text, sizeof(s_hub.detail.text), text(m, "text"));
-        s_hub.details++;
+        take_detail(m);
     } else if (strcmp(t, "said") == 0) {
         take_said(m);
     } else if (strcmp(t, "eye") == 0) {
@@ -299,8 +315,9 @@ static void take(const cJSON *m) {
     } else if (strcmp(t, "ask") == 0) {
         take_order(m);
     } else if (strcmp(t, "did") == 0) {
-        s_hub.did_ok = yes(m, "ok");
-        s_hub.dids++;
+        bool reply = strcmp(text(m, "a"), "reply") == 0;
+        *(reply ? &s_hub.replied_ok : &s_hub.did_ok) = yes(m, "ok");
+        (*(reply ? &s_hub.replies : &s_hub.dids))++;
     }
     xSemaphoreGive(s_lock);
 }
@@ -703,10 +720,19 @@ bool link_today(link_today_t *out) {
     return n
 
 uint32_t link_alert(link_alert_t *out)   { COPY_OUT(s_hub.alert, s_hub.alerts); }
-uint32_t link_detail(link_detail_t *out) { COPY_OUT(s_hub.detail, s_hub.details); }
+uint32_t link_details(void)              { uint32_t *out = NULL; COPY_OUT(s_hub.details, s_hub.details); }
+bool link_detail(const char *id, link_detail_t *out) {
+    if (!s_lock) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool same = strcmp(s_hub.detail.who.id, id) == 0;
+    if (same) *out = s_hub.detail;
+    xSemaphoreGive(s_lock);
+    return same;
+}
 uint32_t link_said(link_said_t *out)     { COPY_OUT(s_hub.said, s_hub.saids); }
 uint32_t link_order(link_order_t *out)   { COPY_OUT(s_hub.order, s_hub.orders); }
 uint32_t link_did(bool *out)             { COPY_OUT(s_hub.did_ok, s_hub.dids); }
+uint32_t link_replied(bool *out)         { COPY_OUT(s_hub.replied_ok, s_hub.replies); }
 uint32_t link_speed(link_speed_t *out)   { COPY_OUT(s_hub.speed, s_hub.speeds); }
 uint32_t link_clip(link_clip_t *out)     { COPY_OUT(s_hub.clip, s_hub.clips); }
 uint32_t link_stats(link_stats_t *out)   { COPY_OUT(s_hub.stats, s_hub.stat_count); }
@@ -749,6 +775,9 @@ bool link_may(int question, bool ok, bool shown) {
     return post("{\"t\":\"may\",\"n\":%d,\"ok\":%s,\"shown\":%s}", question, ok ? "true" : "false", shown ? "true" : "false");
 }
 
+bool link_reply(int question, int choice) { return post("{\"t\":\"reply\",\"n\":%d,\"i\":%d}", question, choice); }
+bool link_reply_spoken(int question) { return post("{\"t\":\"reply\",\"n\":%d}", question); }
+
 bool link_answer(int order, bool ok, const char *err, cJSON *names) {
     char *list = names ? cJSON_PrintUnformatted(names) : NULL;
     cJSON_Delete(names);
@@ -757,12 +786,13 @@ bool link_answer(int order, bool ok, const char *err, cJSON *names) {
     return sent;
 }
 
-bool link_talk_start(int purpose) {
+bool link_talk_start(int purpose, int question) {
     if (link_kind() == LINK_NONE || s_mic.open) return false;
+    static const char *const to[] = { "type", "note", "ask", "reply" };
     uint8_t *piece[PIECES];
     bool ok = true;
     for (int i = 0; i < PIECES; i++) ok = (piece[i] = malloc(PIECE)) && ok;
-    if (!ok || !post("{\"t\":\"rec\",\"on\":true,\"to\":\"%s\"}", purpose == TALK_TO_ASK ? "ask" : purpose == TALK_TO_NOTE ? "note" : "type")) {
+    if (!ok || !post("{\"t\":\"rec\",\"on\":true,\"to\":\"%s\",\"n\":%d}", to[purpose], question)) {
         for (int i = 0; i < PIECES; i++) free(piece[i]);
         return false;
     }

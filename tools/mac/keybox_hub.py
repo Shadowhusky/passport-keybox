@@ -23,6 +23,7 @@ import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import keybox_settings
 import keybox_today
 import keybox_tools
 from keybox_assistant import MODEL, Assistant
@@ -30,6 +31,7 @@ import keybox_eye
 from keybox_eye import Helper
 from keybox_agents import AgentWatch
 from keybox_bridge import HID_HELPER, KBHID_LINE, BridgeState, KeyInjector, find_keybox_serial_port, load_or_make_token, make_handler
+from keybox_replies import Replies
 from keybox_link import LINK_PORT, TO_BADGE, Cipher, InvalidTag, cut, derive_key, fit, pack, take_frame
 from keybox_speech import Recording, Speech
 
@@ -478,6 +480,8 @@ class Hub:
         self.strangers = threading.BoundedSemaphore(MAX_STRANGERS)
         self.agents = AgentWatch(Path.home())
         self.agents_lock = threading.Lock()
+        self.replies = Replies(self.knows_agent)
+        self.viewed: tuple[str, int] = ("", 0)      # the session whose details went to the badge last, and its open question
         self.today = keybox_today.Today()
         self.speech = Speech()
         self.speed = keybox_tools.SpeedTest(self.broadcast)
@@ -536,6 +540,8 @@ class Hub:
             self.assistant.approve(given)
         elif kind == "ans":
             self.hands.replies.put(given)
+        elif kind == "reply" and isinstance(given.get("n"), int):
+            threading.Thread(target=self._reply, args=(link, given["n"], given.get("i")), daemon=True).start()
 
     def _tool(self, link, tool) -> None:
         if tool == "speed":
@@ -556,18 +562,52 @@ class Hub:
 
     def _details(self, link, key: str) -> None:
         with self.agents_lock:
-            message = self.agents.detail_message(key)
+            message = self._detail_message(key)
             self.agents.poll()
             listed = self.agents.list_message()
         link.send(fit(message or {"t": "agent", "id": cut(key, 8), "name": "", "st": "idle", "at": 0, "ask": "", "text": ""}))
         self._show_list(listed)
+
+    def _detail_message(self, key: str, is_read: bool = True) -> dict | None:
+        message = self.agents.detail_message(key, is_read)
+        if message:
+            message |= self.replies.offer(self.agents.agents[key], message)
+            self.viewed = (key, message.get("n", 0))
+        return message
+
+    def knows_agent(self, key: str) -> bool:
+        with self.agents_lock:
+            if key not in self.agents.agents:
+                self.agents.poll()
+            return key in self.agents.agents
+
+    def _is_working(self, key: str) -> bool:
+        with self.agents_lock:
+            agent = self.agents.agents.get(key)
+            return bool(agent and agent.st == "work")
+
+    def _reply(self, link, number: int, choice) -> None:
+        if choice is None:
+            words = self.replies.words[1]
+            sent = self.replies.send_words(number, self._is_working)
+            say(f"Reply to an agent, spoken: {sent}")
+            link.send({"t": "said", "ok": sent in ("sent", "later"), "how": sent, "err": sent, "text": cut(words, 600, "…")})
+            return
+        is_sent = isinstance(choice, int) and self.replies.pick(number, choice)
+        say(f"Reply to an agent, chosen: {'sent' if is_sent else 'too late'}")
+        with self.agents_lock:
+            message = self._detail_message(self.viewed[0], False)
+        if message:
+            link.send(fit(message))
+        link.send({"t": "did", "a": "reply", "ok": is_sent})
 
     def _record(self, link, given: dict) -> None:
         with self.recording_lock:
             if given.get("on") or given.get("drop"):
                 self._give_up()
             if given.get("on"):
-                self.recording = (link, Recording(given["to"] if given.get("to") in ("note", "ask") else "type"))
+                self.recording = (link, Recording(given["to"] if given.get("to") in ("note", "ask", "reply") else "type"))
+                self.recording[1].number = given.get("n")
                 return
             whose, recording = self.recording or (None, None)
             if whose is not link:
@@ -615,7 +655,8 @@ class Hub:
                 if recording.stop.is_set():
                     say("Speech: cancelled")
                     continue
-                answer = self._deliver(text, recording.purpose) if text else {"ok": False, "err": "silence"}
+                answer = {"ok": False, "err": "silence"} if not text else self._check(text, recording.number) if recording.purpose == "reply" else \
+                    self._deliver(text, recording.purpose)
             except LookupError:
                 answer = {"ok": False, "err": "model"}
             except Exception as error:
@@ -643,6 +684,9 @@ class Hub:
         say(f"Assistant: {recording.seconds:.1f} s of speech, {result}, took {time.monotonic() - began:.1f} s")
         if answer and not recording.stop.is_set():
             link.send(fit({**answer, "text": cut(answer.get("text", ""), 600, "…")}))
+
+    def _check(self, text: str, number) -> dict:
+        return {"ok": True, "how": "check", "text": cut(text, 600, "…")} if self.replies.hear(number, text) else {"ok": False, "err": "gone"}
 
     def _deliver(self, text: str, purpose: str) -> dict:
         shown = cut(text, 600, "…")
@@ -740,8 +784,14 @@ class Hub:
 
     def watch_agents(self) -> None:
         with self.agents_lock:
+            self.agents.asking = self.replies.questions()
             self.agents.poll()
             events, listed, counts = self.agents.take_events(), self.agents.list_message(), self.agents.counts()
+            self.replies.sweep(self.agents.agents)
+            before = self.viewed
+            viewed = self._detail_message(before[0], False)
+        if viewed and viewed.get("n", 0) != before[1]:
+            self.broadcast(viewed)
         self._show_list(listed)
         for event in events:
             self.broadcast(event)
@@ -796,7 +846,7 @@ class Hub:
                 "assistant": (self.hands.config().get("ai_model") or MODEL) if self.assistant.key else None,
                 "sees_screen": keybox_eye.allowed()[0] if self.assistant.key else None,
                 "calendar": self.today.message()["cal"], "weather": "wx" in self.today.message(), "weather_error": self.today.weather_error,
-                "city": bool(self.today.config.get("city"))}
+                "city": bool(self.today.config.get("city")), "answers": keybox_settings.is_on()}
 
 
 def make_hub_handler(hub: Hub):
@@ -851,6 +901,7 @@ def main() -> None:
     hub = Hub(load_or_make_token(), args.port, args.link_port)
     try:
         udp, tcp, http = open_ports(args.link_port, args.http_port, hub)
+        hooks = hub.replies.listen()
     except OSError as error:
         hub.state.injector.close()
         hub.speech.close()
@@ -870,7 +921,7 @@ def main() -> None:
         say("Speech is off: it needs `brew install whisper-cpp` and a model in ~/.cache/whisper.cpp")
     hub.watch_agents()
 
-    jobs = [(hub.tick, ()), (hub.watch_today, ()), (hub.transcribe, ()), (hub.answer_calls, (udp,)), (hub.accept, (tcp,)),
+    jobs = [(hub.tick, ()), (hub.watch_today, ()), (hub.transcribe, ()), (hub.answer_calls, (udp,)), (hub.accept, (tcp,)), (hub.replies.accept, (hooks,)),
             (http.serve_forever, (5.0,))]
     if not args.no_serial:
         jobs.append((hub.usb.run, ()))

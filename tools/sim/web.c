@@ -62,9 +62,12 @@ static void world(int ms) {
     if (!s_talk_end) s_talk_ms = 0;
     else if ((s_talk_ms += ms) > 1300) {
         s_talk_end = 0;
-        sim_said(s_talk_on == 2 ? "note" : "typed");
+        sim_said(s_talk_on == 4 ? "check" : s_talk_on == 2 ? "note" : "typed");
         printf("  said %s %s\n", s_sim_said.how, s_sim_said.text);
     }
+    if (s_spoken && (s_spoken += ms) > 900) { s_spoken = 0; s_scene = s_offer = 0; sim_said("sent"); printf("  said sent\n"); }
+    static uint32_t answered;
+    if (answered != s_replies) { answered = s_replies; s_scene = 0; }
     if (s_job && (s_job_ms += ms) > 800) {
         s_res = (net_result_t){ s_job, true, 200 };
         s_res_seq++;
@@ -97,7 +100,7 @@ EMSCRIPTEN_KEEPALIVE void web_key(int kind, int btn) {
 }
 EMSCRIPTEN_KEEPALIVE void web_open(int page, int param) {
     ui_boot_done();
-    s_boot_ms = s_asleep = s_job = s_job_ms = s_scene = s_talk_end = 0;
+    s_boot_ms = s_asleep = s_job = s_job_ms = s_scene = s_talk_end = s_offer = s_then = s_spoken = 0;
     g_ui.toast[0] = 0;
     ui_go_home();
     if (page == PG_HOME) g_ui.sel = param;
@@ -106,7 +109,17 @@ EMSCRIPTEN_KEEPALIVE void web_open(int page, int param) {
 EMSCRIPTEN_KEEPALIVE void web_alert(int state) {
     web_open(PG_HOME, 0);
     s_scene = state == AGENT_ASK ? 1 : state == AGENT_LIMIT ? 2 : 3;
+    if (state == AGENT_ASK) s_offer = 2;
     sim_alert(state, 754);
+}
+EMSCRIPTEN_KEEPALIVE void web_answer(int offer) {
+    web_open(PG_HOME, 0);
+    s_scene = 1;
+    s_offer = offer;
+    int c[AGENT_STATES];
+    link_agent_t a[LINK_MAX_AGENTS];
+    link_agents(a, c);
+    ui_open_from_item(PG_AGENT, (int)agent_key(a[0].id));
 }
 EMSCRIPTEN_KEEPALIVE void web_lang(int lang) { ui_set_lang(lang); }
 EMSCRIPTEN_KEEPALIVE void web_radio(int wifi) {

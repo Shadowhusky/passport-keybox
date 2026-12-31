@@ -98,7 +98,7 @@ enum {
 };
 
 enum { HOME_FACES = 3 };     // rows of PG_HOME that are full-screen faces; the menu rows follow
-enum { TALK_NOTE = 1, TALK_HELD = 2, TALK_ASK = 4, TALK_MORE = 8 };   // MORE: it works on something already
+enum { TALK_NOTE = 1, TALK_HELD = 2, TALK_ASK = 4, TALK_MORE = 8, TALK_REPLY = 16 };   // MORE: it works on something already; REPLY: to the session on the page before
 enum { ALERTS_ALL, ALERTS_ASKS, ALERTS_OFF };
 
 enum {

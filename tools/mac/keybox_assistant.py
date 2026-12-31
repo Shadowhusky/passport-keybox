@@ -8,11 +8,10 @@ import signal
 import subprocess
 import threading
 import time
-import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
-from keybox_link import cut
+from keybox_link import cut, hides_something
 from keybox_eye import LOOKS, NOT_RUN, TOOLSET, Eye, NotAllowed, Taken
 
 KEY_FILE = Path.home() / ".config" / "keybox" / "anthropic.key"
@@ -455,7 +454,7 @@ class Assistant:
         if not is_harmless(command, self.has_read):
             if len(command.encode("utf-8")) > SHOWN_COMMAND:
                 return f"Too long to be shown for approval: {len(command.encode('utf-8'))} bytes, the limit is {SHOWN_COMMAND}. Split it.", False
-            if any(unicodedata.category(letter) in ("Cc", "Cf") and letter != "\n" for letter in command):
+            if hides_something(command):
                 return "The command has invisible characters.", False
             if not self._may(purpose, command):
                 return "The owner did not allow this command. Do not try another way to do the same.", False
