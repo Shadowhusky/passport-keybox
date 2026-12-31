@@ -26,6 +26,7 @@ from pathlib import Path
 import keybox_settings
 import keybox_today
 import keybox_tools
+import keybox_coder
 from keybox_assistant import MODEL, Assistant
 import keybox_eye
 from keybox_eye import Helper
@@ -479,6 +480,20 @@ class Hands:
     def agents_report(self) -> str:
         with self.hub.agents_lock:
             return self.hub.agents.report() or "No session is running."
+
+    def agent_sessions(self) -> list:
+        with self.hub.agents_lock:
+            self.hub.agents.poll()
+            return list(self.hub.agents.agents.values())
+
+    def tell_agent(self, agent, words: str, env: dict[str, str]) -> tuple[str, bool]:
+        sent = self.hub.replies.tell(agent, words)
+        if sent is None and agent.is_job:
+            return keybox_coder.go_on(env, agent.key, Path(agent.folder) if agent.folder else None, words)
+        if sent is None:
+            return ("It is still working and cannot be interrupted from here." if agent.st == "work" else
+                    "It cannot be reached from here. The owner answers in its window, or turns on `keybox agents on` once, for sessions started afterwards."), False
+        return ("It has the message.", True) if sent else ("It did not take the message.", False)
 
 
 class Hub:

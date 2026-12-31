@@ -29,7 +29,7 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
 
 - **Watches your agents.** Claude Code and Codex: who works, for how long, who waits for you.
 - **Answers them too.** Allow a command, pick an option, or hold OK and say it. No walk back to the desk.
-- **Does what you say.** Hold OK and talk. It sees your Mac's screen, clicks and types. Risky steps need your OK on the badge.
+- **Does what you say.** Hold OK and talk. It works on your Mac by itself, and gives coding jobs to Claude Code. Only dangerous steps need your OK on the badge.
 - **Types your codes.** 2FA and passwords go straight into any computer over Bluetooth. Import from Google Authenticator.
 
 <p align="center">

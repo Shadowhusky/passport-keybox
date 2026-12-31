@@ -266,6 +266,18 @@ class Replies:
             time.sleep(0.5)
         return "later"
 
+    def tell(self, agent, words: str) -> bool | None:
+        """Passes on what the assistant was asked to tell a session. Nothing when the session does not listen right now."""
+        if agent.app == "codex":
+            return queue_for_codex(agent.key, words) if agent.st != "work" and not agent.is_open else None
+        one = self._of(agent)
+        if not one or not (one.is_stop or one.asked):
+            return None
+        with self.lock:
+            is_sent = one.say(words)
+            one.number = self._number()
+        return is_sent
+
     def pick(self, number: int, choice: int) -> bool:
         one = self._find(number)
         if not isinstance(one, Waiting):

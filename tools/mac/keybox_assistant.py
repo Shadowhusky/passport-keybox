@@ -4,7 +4,6 @@ import difflib
 import functools
 import os
 import re
-import shlex
 import signal
 import subprocess
 import threading
@@ -12,8 +11,10 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import keybox_coder
+from keybox_guard import JUDGE, is_dangerous, is_harmless, reads_content
 from keybox_link import cut, hides_something
-from keybox_eye import LOOKS, NOT_RUN, TOOLSET, Eye, NotAllowed, Taken
+from keybox_eye import AGENTS, LOOKS, NOT_RUN, TERMINALS, TOOLSET, Eye, NotAllowed, Taken
 
 KEY_FILE = Path.home() / ".config" / "keybox" / "anthropic.key"
 MODEL = "claude-haiku-5-5"
@@ -22,12 +23,15 @@ STRONG = re.compile(r"(强|聪明|厉害)一?点?的?模型|(好好|仔细|认�
 KEEP_S = 300                 # what was said before counts for this long
 MAX_MESSAGES = 120
 MAX_TOKENS = 70_000          # of a conversation that goes on with the next request
-MAX_TURNS = 70
+MAX_TURNS = 100
+STRUGGLES = 3                # failed steps, after which the strong model takes over
+STRAYS = 15                  # turns, likewise
 REMIND_S = 12
-LONGEST_S = 600
-OUTPUT_LIMIT = 6000
+LONGEST_S = 1200
+OUTPUT_LIMIT = 9000
 SHOWN_COMMAND = 230          # bytes: what the badge's screen can show in full
-COMMAND_S = 90
+COMMAND_S = 300
+PROJECTS = 40                # that Claude is told about
 
 PAGES = {
     "agents": 16, "today": 17, "name_card": 55, "keys": 2, "login_codes": 3, "passwords": 4, "shortcuts": 5, "http_keys": 6,
@@ -59,7 +63,7 @@ Working on the screen:
 - Put what surely belongs together in one turn: click the field, type, press Return. Stop where you must see what happened.
 - Prefer shortcuts: cmd+space opens Spotlight for any app, cmd+l the address bar, cmd+f finds, cmd+t a new tab, cmd+tab changes apps. Zoom when text is too small to read.
 - Close or leave alone what is not part of the request, and leave the owner's own windows and text as they were.
-- Buttons that send, delete, buy, publish or allow something ask the owner on the badge by themselves, with your click: just press them when they are the next step, and never call ask_owner for them. ask_owner is for other things that cannot be undone.
+- Buttons that send, delete, buy, publish or allow something ask the owner on the badge by themselves, with your click: just press them when they are the next step, and never call ask_owner for them.
 - When it is done, check in the last picture that it is, then say so in one sentence. When they asked about the screen, answer the question itself.
 - To show the owner where something is, go there first (open the window or the settings page), then point_out the very thing. They press it themselves.
 - Permission and password questions of macOS are answered by the owner only.
@@ -70,11 +74,23 @@ Answer in the language that was spoken, in one to three short sentences of plain
 Between tool calls write nothing, or at most eight words in the owner's language: they are shown while you work.
 Never say that something was done unless a tool result says so.
 
-Commands: the owner approves on the badge anything that is not plainly harmless; that happens by itself, so do not ask first in words. \
-Keep every command under {SHOWN_COMMAND} bytes, because the badge must show it in full. Prefer moving things to ~/.Trash over rm. \
-Looking things up runs without a question as long as the command is made only of simple tools (ls, ps, df, du, grep, head, sort, cut, mdfind, git status ...) and pipes. \
-awk, sed, xargs, curl, variables, backslashes, braces and redirects always ask, so do without them when you only want to know something, and convert units yourself. \
-Commands run in the home folder, without a terminal, and end after {COMMAND_S} seconds.
+You work on your own. The owner asked for the result, not for questions: do not ask whether to begin, whether to go on, or which of two harmless ways to take. \
+What is dangerous (deleting, sending, publishing, buying, sudo, keys and passwords) is put to the owner on the badge by itself when you do it, so do not ask first in words either. \
+So never call ask_owner before a command or a click: they would be asked twice. It is only for something that cannot be undone and that no command or click of yours would show.
+Commands run in the home folder, without a terminal, and end after {COMMAND_S // 60} minutes; `cd` to where the work is in the same command. \
+Pipes, variables, several lines and writing files with a heredoc are fine. A dangerous command must stay under {SHOWN_COMMAND} bytes, because the badge shows it in full, so give it on its own. \
+Move things to ~/.Trash rather than delete them: that needs no question. Read an error, find its cause and try again before you give up. Check that what you did worked.
+
+Think: you start with little effort, for quick jobs. Call think_harder first, alone, when a request needs more: working something out, comparing, debugging, planning, writing more than a few sentences, a long job with many steps, \
+or as soon as something did not go as you expected.
+
+Code: start_coding hands a job in a project to Claude Code, which reads the whole project, edits, runs and tests, far better than you can with commands. \
+Use it for every request to build, change, fix, review, explain or test code, a website, an app or a script that belongs to a project. One look with run_command (git status, whether a server runs, the last commit) you do yourself. \
+Write the task as a good colleague would: what the owner wants, in their words, what they were looking at, the exact error or text when you saw it, and what counts as finished. Do not invent requirements or prescribe how. \
+When they speak of what is on their screen, take the screenshot first and put what matters into the task. The folders of their projects stand in the first message; when a name is there twice, the first one is meant. When the project is not clear, the app in front, its window title and coding_agents usually tell. \
+For something new, make a folder beside their other projects with run_command first, then start_coding there. \
+It runs in the background and the badge tells them when it is done, so end your turn at once and do not wait for it. \
+When they add to or correct work that a session did, or answer it, use tell_agent with that session instead of a new one: coding_agents gives the ids.
 Use mac_control to lock the Mac or for music, not a command.
 Useful: `open -a App`, `open URL`, `osascript -e`, `mdfind`, `pbpaste`, `printf ... | pbcopy` followed by the clipboard_code page, which shows the copied text as a QR code for a phone, `df -h /System/Volumes/Data` for the disk.
 "Volume" or 声音 without more means the Mac: `osascript -e "set volume output volume 30"`.
@@ -108,7 +124,12 @@ def text(about: str) -> dict:
 
 TOOLS = [
     tool("run_command", "Runs a zsh command on the Mac and returns its output.",
-         {"command": text("The command"), "purpose": text("What it does, for the owner to approve, in their language, under 40 characters")}),
+         {"command": text("The command"), "purpose": text("What it does, for the owner to read, in their language, under 40 characters")}),
+    tool("think_harder", "Gives the rest of this request to a stronger model, which sees everything so far. Costs a little more and takes a little longer.", {}),
+    tool("start_coding", "Starts Claude Code on a job in a project, in the background. Returns once it has started.",
+         {"project": text("The name of the project's folder as the owner said it, or its full path"), "name": text("A name for the job, in the owner's language, at most five words"), "task": text("The whole task")}),
+    tool("tell_agent", "Says something to a Claude Code or Codex session: goes on with it, corrects it, or answers its question.",
+         {"id": text("From coding_agents or start_coding"), "words": text("What the owner wants to tell it, with what it needs to know")}),
     tool("open_badge_page", "Opens a page on the badge's screen. speed_test starts at once.", {"page": {"type": "string", "enum": list(PAGES)}}),
     tool("start_timer", "Starts a countdown on the badge. It rings when the time is up.", {"seconds": {"type": "integer"}}),
     tool("show_secret", "Opens one saved login code (2FA) or login on the badge. The owner sees it there and presses OK to have it typed.",
@@ -119,7 +140,7 @@ TOOLS = [
     tool("type_text", "Types text where the cursor is on the Mac. For dictation, clean up the punctuation and keep the owner's words.", {"text": text("The text")}),
     tool("mac_control", "Volume, music, lock, Mission Control.", {"action": {"type": "string", "enum": MAC_ACTIONS}, "times": {"type": "integer", "description": "1 to 10"}}),
     tool("save_note", "Adds a line to the owner's notes.", {"text": text("The note")}),
-    tool("coding_agents", "What the Claude Code and Codex sessions on this Mac are doing, with their last words.", {}),
+    tool("coding_agents", "What the Claude Code and Codex sessions on this Mac are doing: id, folder, state, and their last words.", {}),
     tool("badge_settings", "Changes settings of the badge.", {},
          {"brightness": {"type": "integer", "description": "5 to 100"}, "volume": {"type": "integer", "description": "0 to 100, of the badge's own beeps and voice"},
           "language": {"type": "string", "enum": ["en", "zh"]}, "agent_alerts": {"type": "string", "enum": ["all", "questions", "off"]},
@@ -127,16 +148,17 @@ TOOLS = [
     tool("look_at_display", "Takes the screenshot of another display, when the Mac has several. Later points are pixels of that picture.", {"display": {"type": "integer", "description": "From 1"}}),
     tool("point_out", "Draws a ring with a short label on the Mac's screen for some seconds, to show the owner where something is.",
          {"x": {"type": "integer"}, "y": {"type": "integer"}, "label": text("At most five words, in the owner's language")}),
-    tool("ask_owner", "Asks on the badge whether you may do something that cannot be undone. Returns yes or no.",
+    tool("ask_owner", "Asks on the badge about something that cannot be undone and is neither a command nor a click: those ask by themselves. Returns yes or no.",
          {"question": text("What you are about to do, under 40 characters"), "details": text("What exactly it affects: names, amounts, the text to be sent")}),
     TOOLSET,
     {"type": "web_search_20260318", "name": "web_search", "max_uses": 3},
 ]
 
 
-TELLS = {"coding_agents"}        # its result is the answer, so the owner has to hear it, whatever `then` says
+TELLS = {"coding_agents", "think_harder"}        # its result is the answer, so the owner has to hear it, whatever `then` says
 ENDS = {"open_badge_page", "start_timer", "show_secret"}     # nothing is left to do after these, even without `then`
 STEPS = {
+    "think_harder": ("Thinking harder", "换个更强的脑子"), "start_coding": ("Handing it to Claude Code", "正在交给 Claude Code"), "tell_agent": ("Telling the agent", "正在转告 Agent"),
     "ask_owner": ("Asking you", "正在问你"), "look_at_display": ("Looking at the screen", "正在看屏幕"), "point_out": ("Showing where it is", "正在标出位置"),
     "open_badge_page": ("Opening the page", "正在打开页面"), "start_timer": ("Starting the timer", "正在开始倒计时"),
     "show_secret": ("Looking for the account", "正在找这个账号"), "press_saved_button": ("Pressing it", "正在按下"),
@@ -144,89 +166,6 @@ STEPS = {
     "save_note": ("Saving the note", "正在记下"), "coding_agents": ("Looking at the agents", "正在看各个 Agent"),
     "badge_settings": ("Changing the settings", "正在改设置"),
 }
-
-
-# Which commands run without a question. Everything that is not on this list is asked about.
-READERS = set("""ls cat head tail wc grep egrep fgrep date cal echo printf pwd whoami uptime df du ps pgrep sw_vers uname stat file which id
-    hostname vm_stat system_profiler lsof mdfind mdls tr cut jq column basename dirname realpath readlink pbpaste pbcopy say nslookup dig true sleep""".split())
-FIRST_ARGUMENTS = {
-    "git": {"status", "log", "diff", "show"}, "defaults": {"read"}, "pmset": {"-g"}, "brew": {"list", "info", "outdated"}, "docker": {"ps", "images"},
-    "ipconfig": {"getifaddr"}, "launchctl": {"list"}, "shortcuts": {"list"}, "top": {"-l"}, "ping": {"-c"},
-    "networksetup": {"-getairportnetwork", "-listallhardwareports", "-getinfo", "-listallnetworkservices"},
-}
-FIND_WRITES = re.compile(r"-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b")
-SCRIPT = re.compile(r'(set volume (output volume \d{1,3}|(with|without) output muted)|output volume of \(get volume settings\)|'
-                    r'(tell application|tell app) "[^"\\]+" to (activate|play|pause|playpause|next track|previous track|get name of current track))', re.I)
-CONTENT = set("cat head tail grep egrep fgrep jq cut column sort git pbpaste mdls defaults".split())   # their output can be somebody else's words
-NETWORK = {"dig", "nslookup", "ping"}
-TERMINALS = re.compile(r"term|tron|ghostty|warp|kitty|alacritty|hyper|code|cursor|zed|xcode", re.I)
-SECRETS = re.compile(r"(?<![^\s'\"/=:])\.[^\s./'\"]|library|\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env|keychain|keybox|anthropic|credential|secret|token|passw|private|"
-                     r"id_(rsa|ed25519)|\.config/gh|\.claude\.json|\.pem|\.p12|cookies|history", re.I)
-RUNS = re.compile(r"\.(app|command|tool|sh|zsh|py|pkg|dmg|terminal|workflow|scpt|applescript|jar|shortcut|mobileconfig)/?$", re.I)
-
-
-def is_harmless(command: str, has_read: bool) -> bool:
-    """True for a command that only looks at things, or opens them. `has_read`: text from elsewhere may have steered this conversation."""
-    command = re.sub(r"\s2>(/dev/null|&1)(?=\s|$|[|;&])", " ", command)
-    command = command.replace("$HOME", "~")
-    if re.search(r"[`\n\r\\{}$]", command) or SECRETS.search(command):
-        return False
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.commenters = ""
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        return False
-    parts: list[list[str]] = [[]]
-    for word in words:
-        if word in ("|", "||", "&&", ";"):
-            parts.append([])
-        elif re.fullmatch(r"[();<>|&]+", word):
-            return False
-        else:
-            parts[-1].append(word)
-    return all(part and _is_harmless_part(part, has_read) for part in parts)
-
-
-def _is_harmless_part(words: list[str], has_read: bool) -> bool:
-    name, rest = words[0], words[1:]
-    if name in NETWORK and has_read:
-        return False
-    if name in READERS:
-        flags = "".join(word for word in rest if word.startswith("-"))
-        if name.endswith("grep"):
-            return not re.search(r"[rR]|directories", flags)
-        if name == "ps":
-            return not any("E" in word or (word[0] != "-" and "e" in word) for word in rest)
-        if name == "jq":
-            return not any("env" in word.lower() for word in rest)
-        return name != "say" or not re.search(r"-\w*[of]|--", flags)
-    if name in FIRST_ARGUMENTS:
-        return bool(rest) and rest[0] in FIRST_ARGUMENTS[name] and not any(word.startswith(("--output", "--ext-diff")) for word in rest)
-    if name == "sort":
-        return not any(word.startswith(("-o", "--o", "--compress")) for word in rest)
-    if name == "find":
-        return not FIND_WRITES.search(" ".join(rest))
-    if name == "osascript":
-        return len(rest) == 2 and rest[0] == "-e" and bool(SCRIPT.fullmatch(rest[1].strip()))
-    if name == "open":
-        if any(word.startswith("--") for word in rest):
-            return False
-        for place, word in enumerate(rest):
-            is_app = place and rest[place - 1] == "-a"
-            scheme = re.match(r"([a-z][a-z0-9+.-]*):", word, re.I)
-            if scheme and (scheme[1].lower() not in ("http", "https", "x-apple.systempreferences") or has_read):
-                return False
-            if not is_app and RUNS.search(word):
-                return False
-        return True
-    return False
-
-
-def reads_content(command: str) -> bool:
-    """Whether the output can hold text that somebody else wrote. Commands that had to be approved always count."""
-    return not is_harmless(command, False) or any(word in CONTENT for word in re.split(r"[\s|;&]+", command))
 
 
 class Cancelled(Exception):
@@ -250,8 +189,11 @@ class Assistant:
         self.pressed: set[tuple[str, int]] = set()
         self._client = None
         self._client_key = ""
-        self.eye = Eye(self._may, self._show, self._say, hub.eye_helper())
+        self.eye = Eye(self._may, self._is_fine, self._show, self._say, hub.eye_helper())
         self.model = MODEL
+        self.is_hard = False
+        self.failures = 0
+        self.said: list[str] = []
         self.tokens = 0
         self.results: list[dict] = []
 
@@ -302,6 +244,22 @@ class Assistant:
             raise ValueError("The badge could not show all of it for approval. Make it shorter.")
         return answer.get("ok") is True
 
+    def _is_fine(self, what: str) -> bool:
+        """A second look by Claude at what the rules leave open. It knows only the owner's words, not what this conversation has read. Without an answer the owner is asked."""
+        import anthropic
+        self._check()
+        words = "\n".join(f"- {one}" for one in self.said[-4:])
+        try:
+            with self._in_touch():
+                reply = self.client().messages.create(model=MODEL, max_tokens=10, system=JUDGE, thinking={"type": "disabled"},
+                                                      messages=[{"role": "user", "content": f"The owner said, the last line just now:\n{words}\n\nThe assistant is about to {what}"}])
+        except anthropic.APIError:
+            return False
+        self._check()
+        is_fine = "".join(block.text for block in reply.content if block.type == "text").strip().lower().startswith("run")
+        self.hub.note(f"Assistant, {'by itself' if is_fine else 'asks first'}: {what[:200]}")
+        return is_fine
+
     def _check(self) -> None:
         if self.stop.is_set():
             raise Cancelled
@@ -312,11 +270,13 @@ class Assistant:
         """Does what was said. Returns the `said` message that ends it, or nothing when `stop` was set."""
         import anthropic
         self.stop, self.jump, self.pressed = stop, None, set()
-        self.model = MODELS["strong"] if STRONG.search(heard[0]) else self.hub.config().get("ai_model") or MODEL
         self.is_chinese = bool(re.search(r"[\u4e00-\u9fff]", heard[0]))
         now = time.monotonic()
         if now - self.last_at > KEEP_S or len(self.messages) > MAX_MESSAGES or self.tokens > MAX_TOKENS:
-            self.messages, self.has_read, self.tokens = [], False, 0
+            self.messages, self.said, self.has_read, self.is_hard, self.tokens = [], [], False, False, 0
+        self.said.append(heard[0])
+        self.is_hard, self.failures = self.is_hard or bool(STRONG.search(heard[0])), 0
+        self.model = self.hub.config().get("ai_model") or MODEL
         start = len(self.messages)
         try:
             answer, is_worth_reading = self._turn(heard)
@@ -367,13 +327,18 @@ class Assistant:
     def _turn(self, heard: list[str]) -> tuple[str, bool]:
         """The last words, and whether they say more than that something was done."""
         said = heard[0] if len(heard) == 1 else "\n".join(f"Heard as option {n}: {one}" for n, one in enumerate(heard, 1))
-        facts = f"[{time.strftime('%A %Y-%m-%d %H:%M %Z')}; app in front: {self.hub.front_app()}]"
+        facts = f"[local time {time.strftime('%A %Y-%m-%d %H:%M')}; app in front: {self.hub.front_app()}; answer and `purpose` in {self._say('English', 'Chinese')}]"
+        if not self.messages and (folders := self._projects()[:PROJECTS]):
+            facts += "\n[Projects on this Mac, the latest first: " + ", ".join(map(str, folders)) + "]"
         self.messages.append({"role": "user", "content": f"{facts}\n{said}"})
         end = time.monotonic() + LONGEST_S
-        for _ in range(MAX_TURNS):
+        for turn in range(MAX_TURNS):
             if time.monotonic() > end:
                 break
+            self.is_hard = self.is_hard or self.failures >= STRUGGLES or turn >= STRAYS
             reply = self._ask_claude()
+            if reply.stop_reason == "schema_enforcement_failed":
+                continue
             self.messages.append({"role": "assistant", "content": reply.content})
             if any(block.type == "web_search_tool_result" for block in reply.content):
                 self.has_read = True
@@ -388,15 +353,16 @@ class Assistant:
             results, is_finished = self._use_all(calls)
             self.messages.append({"role": "user", "content": results})
             if is_finished:
-                done = "\n".join(dict.fromkeys(call.input["then"].strip() for call in calls)).strip() or "OK"
+                done = "\n".join(dict.fromkeys(call.input["then"].strip(' "') for call in calls)).strip() or "OK"
                 self.messages.append({"role": "assistant", "content": done})
                 return done, False
         return self._say("This takes too long, so I stopped. Hold OK and say “go on”, or tell me what to do differently.", "步骤太多，我先停下了。按住确定键说“继续”，或者告诉我换个做法。"), True
 
     def _ask_claude(self):
         """One answer of the model. Gives up at once when the owner does."""
-        with self._in_touch(), self.client().messages.stream(model=self.model, max_tokens=8000, system=SYSTEM, tools=TOOLS,
-                                           cache_control={"type": "ephemeral"}, output_config={"effort": "low"}, messages=self.messages) as stream:
+        model = MODELS["strong"] if self.is_hard and self.model == MODEL else self.model
+        with self._in_touch(), self.client().messages.stream(model=model, max_tokens=16000, system=SYSTEM, tools=TOOLS, cache_control={"type": "ephemeral"},
+                                                             output_config={"effort": "medium" if self.is_hard else "low"}, messages=self.messages) as stream:
             for _ in stream:
                 self._check()
                 if self.eye.is_driving and self.eye.helper.taken.is_set():
@@ -444,8 +410,9 @@ class Assistant:
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 output, is_good = f"{type(error).__name__}: {error}", False
             has_failed = has_failed or (is_computer and not is_good)
+            self.failures += not is_good
             results.append(self._result(call, output, is_good))
-            is_finished = is_finished and is_good and not is_computer and call.name not in TELLS and (bool(call.input.get("then")) or call.name in ENDS)
+            is_finished = is_finished and is_good and not is_computer and call.name not in TELLS and (bool(call.input.get("then", "").strip(' "')) or call.name in ENDS)
         if needs_look and not has_failed:
             last = next(result for result in reversed(results) if "toolset_name" in result)
             last["content"] = [{"type": "text", "text": "OK"}, *self.eye.after()]
@@ -466,14 +433,17 @@ class Assistant:
 
     def _run_command(self, given: dict) -> tuple[str, bool]:
         command, purpose = given["command"].strip(), given["purpose"].strip()
-        if not is_harmless(command, self.has_read):
+        if hides_something(command.replace("\t", " ")):
+            return "The command has invisible characters.", False
+        self.hub.tell({"how": "step", "text": purpose})
+        if not is_harmless(command, self.has_read) and (is_dangerous(command) or not self._is_fine(f"run this command: {command}")):
             if len(command.encode("utf-8")) > SHOWN_COMMAND:
-                return f"Too long to be shown for approval: {len(command.encode('utf-8'))} bytes, the limit is {SHOWN_COMMAND}. Split it.", False
+                return f"Too long to be shown for approval: {len(command.encode('utf-8'))} bytes, the limit is {SHOWN_COMMAND}. Give the part that needs approval on its own.", False
             if hides_something(command):
-                return "The command has invisible characters.", False
+                return "This needs approval, and the badge cannot show a tab. Write it without.", False
             if not self._may(purpose, command):
                 return "The owner did not allow this command. Do not try another way to do the same.", False
-        self.hub.tell({"how": "step", "text": purpose})
+            self.hub.tell({"how": "step", "text": purpose})
         self.hub.note(f"Assistant runs: {command}")
         self.has_read = self.has_read or reads_content(command)
         with subprocess.Popen(["/bin/zsh", "-c", command], cwd=Path.home(), env=login_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -494,8 +464,53 @@ class Assistant:
                         self.hub.tell({"how": "step", "text": f"{purpose} {spent:.0f} s"})
         output = raw.decode("utf-8", "replace").strip()
         if len(output) > OUTPUT_LIMIT:
-            output = f"{output[:OUTPUT_LIMIT]}\n[cut: {len(output) - OUTPUT_LIMIT} more characters]"
+            output = f"{output[:OUTPUT_LIMIT // 3]}\n[cut: {len(output) - OUTPUT_LIMIT} characters]\n{output[-OUTPUT_LIMIT * 2 // 3:]}"
         return (output, True) if proc.returncode == 0 else (f"{output}\n[exit code {proc.returncode}]", False)
+
+    def _think_harder(self, given: dict) -> tuple[str, bool]:
+        self.is_hard = True
+        return "You are the stronger model now. Go on with the request.", True
+
+    def _projects(self) -> list[Path]:
+        at_work = [Path(one.folder) for one in self.hub.agent_sessions() if one.folder and "/." not in one.folder]
+        return list(dict.fromkeys([*at_work, *keybox_coder.projects()]))
+
+    def _folder(self, project: str) -> Path | str:
+        """The folder that is meant, or what to tell Claude when there is none."""
+        path = Path(project).expanduser()
+        if path.is_absolute():
+            return path if path.is_dir() else f"There is no folder {path}."
+        known = self._projects()
+        same = [one for one in known if one.name.lower() == project.lower()]
+        if same:
+            return same[0]
+        slot = match(project, [(place, one.name) for place, one in enumerate(known)])
+        if slot is not None:
+            return known[slot]
+        beside = {one.parent / project for one in known} if re.fullmatch(r"[\w .-]+", project) else set()
+        found = [one for one in beside if one.is_dir()]
+        return found[0] if len(found) == 1 else (f"No single project fits. Known: {', '.join(sorted({one.name for one in known})) or 'none'}. "
+                                                 "Give one of these names, or find the folder (mdfind, ls) and give its full path.")
+
+    def _start_coding(self, given: dict) -> tuple[str, bool]:
+        folder, task = self._folder(given["project"].strip()), given["task"].strip()
+        if isinstance(folder, str):
+            return folder, False
+        if self.has_read and not self._is_fine(f"start a coding agent in {folder} with this task: {task}") and not self._may(
+                self._say(f"Start work in {folder.name}", f"在 {folder.name} 开工"), cut(task, SHOWN_COMMAND, "…")):
+            return "The owner did not allow this.", False
+        is_shared = any(one.st == "work" and one.folder and Path(one.folder).is_relative_to(folder) for one in self.hub.agent_sessions())
+        return keybox_coder.start(login_environment(), folder, cut(given["name"].strip(), 60) or folder.name, task, is_shared)
+
+    def _tell_agent(self, given: dict) -> tuple[str, bool]:
+        words = given["words"].strip()
+        agent = next((one for one in self.hub.agent_sessions() if given["id"] and one.key.startswith(given["id"]) or one.id == given["id"]), None)
+        if not agent:
+            return "There is no such session. coding_agents lists them.", False
+        if self.has_read and not self._is_fine(f"tell the coding agent “{agent.name}” this: {words}") and not self._may(
+                self._say(f"Tell “{agent.name}”", f"告诉“{agent.name}”"), cut(words, SHOWN_COMMAND, "…")):
+            return "The owner did not allow this.", False
+        return self.hub.tell_agent(agent, words, login_environment())
 
     def _look_at_display(self, given: dict) -> tuple[list, bool]:
         self.has_read = True
@@ -535,7 +550,7 @@ class Assistant:
         return self._go(30 if is_code else 31, slot) if slot is not None else (problem, False)
 
     def _press_saved_button(self, given: dict) -> tuple[str, bool]:
-        if self.has_read and not self._may(self._say("Press a saved button", "按下存好的按钮"), given["name"][:SHOWN_COMMAND // 3]):
+        if self.has_read and not self._is_fine(f"press the saved button “{given['name']}” ({given['kind']})") and not self._may(self._say("Press a saved button", "按下存好的按钮"), given["name"][:SHOWN_COMMAND // 3]):
             return "The owner did not allow this.", False
         kind = {"http_key": "http", "wake_pc": "wake", "shortcut": "macro"}[given["kind"]]
         slot, problem = self._slot(kind, given["name"])
@@ -549,12 +564,10 @@ class Assistant:
     def _say(self, english: str, chinese: str) -> str:
         return chinese if self.is_chinese else english
 
-    def _enters_command(self, is_enter: bool) -> bool:
-        return is_enter and bool(TERMINALS.search(self.hub.front_app()))
-
     def _press_keys(self, given: dict) -> tuple[str, bool]:
         keys = given["keys"].lower().replace(" ", "")
-        if self.has_read or self._enters_command(bool(re.search(r"enter|return", keys))):
+        is_enter = bool(re.search(r"enter|return", keys))
+        if (is_enter and not AGENTS.search(self.hub.front_app()) or self.has_read) and not self._is_fine(f"press {keys} in {self.hub.front_app()}"):
             if not self._may(self._say("Press keys", "按键"), keys[:SHOWN_COMMAND]):
                 return "The owner did not allow this.", False
         if not re.fullmatch(r"[a-z0-9+\-=\[\];',./`]{1,40}", keys):
@@ -563,7 +576,7 @@ class Assistant:
 
     def _type_text(self, given: dict) -> tuple[str, bool]:
         words = given["text"].rstrip("\r\n")
-        if self._enters_command("\n" in words or "\r" in words):
+        if ("\n" in words or "\r" in words) and TERMINALS.search(self.hub.front_app()):
             return "Several lines would run as commands in this terminal. Type one line, or use run_command.", False
         return ("Typed.", True) if self.hub.type_text(words) else ("This Mac does not let the hub type (Accessibility).", False)
 

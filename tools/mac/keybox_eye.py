@@ -9,6 +9,8 @@ import threading
 import time
 from pathlib import Path
 
+from keybox_guard import is_dangerous
+
 HELPER = Path(os.environ.get("KEYBOX_EYE_HELPER") or Path(__file__).with_name("keyboxeye"))
 TOOLSET = {"type": "computer_toolset_20260801"}
 NOT_RUN = "Not executed: an earlier computer action in this turn failed."
@@ -18,12 +20,16 @@ LOOKS = {"screenshot", "zoom", "cursor_position", "wait"}
 
 # Buttons that change something for other people, cost money or cannot be undone. The owner presses these on the badge.
 WEIGHTY = re.compile(
-    r"\b(send|submit|post|publish|tweet|repost|reply all|delete|remove|erase|discard|don.t save|empty|trash|uninstall|reset|format|buy|purchase|pay|order|check ?out|subscribe|"
-    r"unsubscribe|donate|transfer|withdraw|book now|confirm|accept|agree|allow|authori[sz]e|grant|sign out|log out|shut ?down|restart|merge|deploy|release|invite|share|call|"
-    r"revoke|deactivate|cancel (subscription|order|booking))\b|"
-    r"发送|发布|发表|提交|删除|移除|抹掉|清空|清除|废纸篓|卸载|重置|格式化|购买|支付|付款|下单|结算|订阅|退订|捐|转账|提现|预订|确认|同意|允许|授权|退出登录|注销|关机|重新启动|合并|部署|邀请|分享|呼叫|不存储", re.I)
+    r"\b(send|publish|tweet|repost|reply all|delete|erase|don.t save|empty (trash|bin)|uninstall|buy|purchase|pay|place (your )?order|order now|check ?out|donate|transfer|withdraw|book now|"
+    r"allow|authori[sz]e|grant|shut ?down|deploy|revoke|deactivate|factory reset|cancel (subscription|order|booking))\b|"
+    r"发送|发布|发表|删除|抹掉|清倒|清空|卸载|购买|支付|付款|下单|结算|捐|转账|提现|预订|允许|授权|注销|关机|部署|不存储", re.I)
+# Buttons that can mean much or little. Claude has a second look at these.
+UNCLEAR = re.compile(
+    r"\b(submit|post|remove|discard|empty|trash|reset|format|order|subscribe|unsubscribe|confirm|accept|agree|sign out|log out|restart|merge|release|invite|share|call|overwrite|replace)\b|"
+    r"提交|移除|清除|废纸篓|重置|格式化|订阅|退订|确认|同意|退出登录|重新启动|合并|邀请|分享|呼叫|覆盖|替换", re.I)
 FIELDS = {"AXTextField", "AXTextArea", "AXComboBox"}
-CHATS = re.compile(r"messages|信息|wechat|微信|slack|telegram|whatsapp|discord|lark|feishu|飞书|dingtalk|钉钉|\bqq\b|signal|teams|messenger|line\b|claude|chatgpt|codex", re.I)
+CHATS = re.compile(r"messages|信息|wechat|微信|slack|telegram|whatsapp|discord|lark|feishu|飞书|dingtalk|钉钉|\bqq\b|signal|teams|messenger|line\b", re.I)
+AGENTS = re.compile(r"claude|chatgpt|codex", re.I)
 TERMINALS = re.compile(r"term|终端|tron|ghostty|warp|kitty|alacritty|hyper|visual studio code|cursor|zed|xcode|脚本编辑器|script editor", re.I)
 
 
@@ -111,10 +117,10 @@ def allowed() -> tuple[bool, bool]:
 
 
 class Eye:
-    """Carries out Claude's computer calls. `may(purpose, detail)` asks the owner, `show(message)` reaches the badge."""
+    """Carries out Claude's computer calls. `may(purpose, detail)` asks the owner, `is_fine(what)` has it judged first, `show(message)` reaches the badge."""
 
-    def __init__(self, may, show, say, helper: Helper | None = None) -> None:
-        self.may, self.show, self.say = may, show, say
+    def __init__(self, may, is_fine, show, say, helper: Helper | None = None) -> None:
+        self.may, self.is_fine, self.show, self.say = may, is_fine, show, say
         self.helper = helper or Helper()
         self.is_driving = False
         self.place = ""
@@ -223,7 +229,8 @@ class Eye:
         label = under.get("label") or under.get("words") or ""
         short = re.sub(r"\s+", " ", label).strip()[:40]
         self._step(self.say(f"Clicking “{short}”", f"点击“{short}”") if short else self.say("Clicking", "点击"))
-        if button == "left" and under.get("role") not in FIELDS and len(label) < 60 and WEIGHTY.search(label):
+        if button == "left" and under.get("role") not in FIELDS and len(label) < 60 and (
+                WEIGHTY.search(label) or UNCLEAR.search(label) and not self.is_fine(f"press “{label}” in: {self.place or under.get('app')}")):
             if not self.may(self.say(f"Press “{short}”", f"按下“{short}”"), self.place or under.get("app") or ""):
                 return "The owner did not allow this. Do not try another way to do the same."
         self._do("click", **place, button=button, count=count, mods=given.get("text") or "")
@@ -238,7 +245,7 @@ class Eye:
             return "This is a password field. The owner fills it in: with show_secret the badge can type a saved login once they press OK."
         lines = text.rstrip("\n")
         ends = text.endswith("\n")
-        if "\n" in lines and (TERMINALS.search(focus.get("app", "")) or CHATS.search(focus.get("app", ""))):
+        if "\n" in lines and any(kind.search(focus.get("app", "")) for kind in (TERMINALS, CHATS, AGENTS)):
             return "Several lines would be sent or run one by one here. Type one line at a time."
         self._step(self.say("Typing", "正在输入") + f": {re.sub(chr(10), ' ', text)[:60]}")
         self._do("type", text=lines)
@@ -247,12 +254,19 @@ class Eye:
 
     def _enter(self, focus: dict, keys: str) -> str | None:
         app = focus.get("app", "")
-        if TERMINALS.search(app) or CHATS.search(app) or re.search(r"cmd|super|command|ctrl|meta", keys, re.I):
+        if CHATS.search(app) or not self._is_fine_to_enter(app, keys):
             if not self.may(self.say(f"Press {keys} in {app}", f"在 {app} 里按 {keys}"), self.typed or self.say("What is on the screen", "屏幕上现有的内容")):
                 return "The owner did not allow this. Do not try another way to do the same."
         self._do("key", text=keys)
         self.typed = ""
         return None
+
+    def _is_fine_to_enter(self, app: str, keys: str) -> bool:
+        if TERMINALS.search(app):
+            return bool(self.typed) and not is_dangerous(self.typed) and self.is_fine(f"run this line in {app}: {self.typed}")
+        if AGENTS.search(app) or not re.search(r"cmd|super|command|ctrl|meta", keys, re.I):
+            return True
+        return self.is_fine(f"press {keys} in: {self.place or app}, after typing: {self.typed or 'nothing'}")
 
     def _key(self, name: str, given: dict) -> str | None:
         keys = given["text"]
@@ -264,7 +278,7 @@ class Eye:
             self._step(self.say("Pressing", "按下") + f" {keys}")
             return self._enter(focus, keys)
         self._step(self.say("Pressing", "按下") + f" {keys}")
-        if re.search(r"(cmd|super|command|meta).*\+(backspace|delete|q)$|(cmd|super|command|meta).*shift.*\+(backspace|delete|q)$", plain):
+        if re.search(r"^(?=.*(cmd|super|command|meta))(?=.*shift).*\+(backspace|delete|q)$", plain):
             if not self.may(self.say(f"Press {keys}", f"按下 {keys}"), self.place or focus.get("app") or ""):
                 return "The owner did not allow this. Do not try another way to do the same."
         self._do("key", text=keys, times=given.get("repeat") or 1)

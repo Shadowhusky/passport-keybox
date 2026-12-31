@@ -328,6 +328,8 @@ class Agent:
         self.at = self.began = 0.0
         self.ask = self.text = ""
         self.busy = 0
+        self.folder = ""
+        self.is_job = False        # it runs in the background, without a window
         self.is_open = False       # it waits inside of its turn, so the question does not age
 
     def finish(self, at: float, text: str, error: str, limit, stopped: bool, now: float) -> None:
@@ -460,6 +462,7 @@ class AgentWatch:
                 agent.name = one_line(os.path.basename(str(info.get("cwd") or ""))) or "Claude"
                 folders[agent.name] = folders.get(agent.name, 0) + 1
                 agent.tag = str(info.get("name") or "").rpartition("-")[2]
+            agent.folder, agent.is_job = str(info.get("cwd") or ""), info.get("kind") == "bg"
             self._claude_state(agent, info, talk, now)
             agent.ask = talk.ask
             agent.busy = tail.busy if path else 0
@@ -584,6 +587,7 @@ class AgentWatch:
             talk = tail.talk
             name = one_line(self._codex_titles().get(head["id"], "")) or one_line(os.path.basename(head["cwd"])) or "Codex"
             agent = Agent(head["id"], "codex", name)
+            agent.folder = str(head["cwd"] or "")
             agent.ask, agent.began, agent.busy = talk.ask, talk.began, tail.busy
             touched = tail.mark[2] / 1e9
             if talk.pending and talk.working:
@@ -629,7 +633,7 @@ class AgentWatch:
         return ending(text, limit) if agent.st == "ask" else cut(text, limit, "…")
 
     def report(self) -> str:
-        return "\n\n".join(f"{a.name} ({a.app}): {a.st} since {time.strftime('%H:%M', time.localtime(a.at))}\nasked: {cut(one_line(a.ask), 200, '…')}\n"
+        return "\n\n".join(f"{a.name} ({a.app}, id {a.id}{', in ' + a.folder if a.folder else ''}): {a.st} since {time.strftime('%H:%M', time.localtime(a.at))}\nasked: {cut(one_line(a.ask), 200, '…')}\n"
                            f"last words: {self._shown(a, 500)}" for a in sorted(self.agents.values(), key=lambda a: (ORDER[a.st], -a.at))[:LIST_MAX])
 
     def take_events(self) -> list[dict]:
