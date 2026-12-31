@@ -1,0 +1,80 @@
+mac 1
+wait 300
+open 11 0
+shot a-tools
+open 8 0
+shot a-wifi
+open 56 0
+shot b-start
+tap 2
+wait 2500
+shot b-run
+wait 8500
+shot b-done
+tap 2
+wait 900
+tap 2
+wait 300
+shot b-stopped
+open 57 0
+shot c-wifi
+open 58 0
+shot d-clip
+clip 1
+open 58 0
+shot d-empty
+clip 2
+open 58 0
+shot d-long
+clip 3
+open 58 0
+shot d-hidden
+clip 4
+open 58 0
+shot d-failed
+clip 0
+open 59 0
+wait 60000
+shot e-status
+mac 0
+wait 300
+shot e-lost
+open 58 0
+shot d-nomac
+open 56 0
+shot b-nomac
+mac 1
+wait 400
+shot b-back
+mute 1
+tap 2
+wait 6500
+shot b-noanswer
+open 59 0
+wait 6500
+shot e-noanswer
+mute 0
+long 1
+open 56 0
+tap 2
+wait 11000
+shot l-speed
+open 57 0
+shot l-wifi
+open 58 0
+shot l-clip
+open 59 0
+shot l-status
+long 0
+empty 1
+open 56 0
+tap 2
+wait 11000
+shot k-speed-fail
+open 11 0
+tap 1
+tap 1
+tap 1
+shot k-tools
+tap 2
+state

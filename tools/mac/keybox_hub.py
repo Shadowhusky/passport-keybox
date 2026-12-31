@@ -1,0 +1,898 @@
+#!/usr/bin/env python3
+"""KeyBox hub (macOS): the one process that talks to the badge.
+
+It does all that keybox_bridge.py does with --lan, and serves the link of docs/link-protocol.md over USB and Wi-Fi:
+what the coding agents are doing, speech as typed text or notes, and today's calendar and weather.
+"""
+from __future__ import annotations
+import argparse
+import base64
+import binascii
+import glob
+import json
+import os
+import queue
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import keybox_today
+import keybox_tools
+from keybox_assistant import MODEL, Assistant
+import keybox_eye
+from keybox_eye import Helper
+from keybox_agents import AgentWatch
+from keybox_bridge import HID_HELPER, KBHID_LINE, BridgeState, KeyInjector, find_keybox_serial_port, load_or_make_token, make_handler
+from keybox_link import LINK_PORT, TO_BADGE, Cipher, InvalidTag, cut, derive_key, fit, pack, take_frame
+from keybox_speech import Recording, Speech
+
+HTTP_PORT = 53420
+HANDSHAKE_S = 5.0
+MAX_STRANGERS = 4
+PING_AFTER, LOST_AFTER = 10.0, 25.0
+USB_PING_S = 1.5
+HID_LINES = 24
+ACTIONS = {"vol_up", "vol_down", "mute", "play_pause", "next", "prev", "lock", "mission"}
+NEEDS_TRUST = {"play_pause", "next", "prev", "lock"}
+TOOLS = {"clip": keybox_tools.clipboard, "stats": keybox_tools.stats}
+DRY_RUN = os.environ.get("KEYBOX_DRY_RUN")
+
+
+def say(text: str) -> None:
+    sys.stdout.write(f"{time.strftime('%H:%M:%S')}  {text}\n")       # one write, so that lines of two threads never mix
+    sys.stdout.flush()
+
+
+def mac_name() -> str:
+    found = subprocess.run(["/usr/sbin/scutil", "--get", "ComputerName"], capture_output=True, text=True).stdout.strip()
+    return found or socket.gethostname().removesuffix(".local")
+
+
+class HubInjector(KeyInjector):
+    """The Swift helper, with its answers."""
+
+    def __init__(self, helper_bin: Path) -> None:
+        self.answers: queue.Queue = queue.Queue()
+        self.asking = threading.Lock()
+        self.trusted = False
+        super().__init__(helper_bin)
+
+    def _spawn(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            return
+        self.proc = subprocess.Popen([str(self.helper_bin)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     cwd=str(self.helper_bin.parent), bufsize=1, text=True, encoding="utf-8")
+        threading.Thread(target=self._listen, args=(self.proc,), daemon=True).start()
+
+    def _listen(self, proc: subprocess.Popen) -> None:
+        for line in proc.stdout:
+            if line.startswith("dry "):
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            else:
+                self.answers.put(line.split())
+
+    def _ask(self, line: str, answer: str, timeout: float) -> int | None:
+        with self.asking:
+            while not self.answers.empty():
+                self.answers.get_nowait()
+            with self.lock:
+                try:
+                    self._spawn()
+                    self.proc.stdin.write(line + "\n")
+                    self.proc.stdin.flush()
+                except (OSError, ValueError):
+                    self.errors += 1
+                    return None
+            end = time.monotonic() + timeout
+            while (left := end - time.monotonic()) > 0:
+                try:
+                    words = self.answers.get(timeout=left)
+                except queue.Empty:
+                    break
+                if len(words) == 2 and words[0] == answer:
+                    return int(words[1])
+            return None
+
+    def check_trust(self) -> bool:
+        before, self.trusted = self.trusted, self._ask("Q", "trusted", 3.0) == 1
+        if self.trusted and not before and not DRY_RUN:
+            # A process that ran before the permission was given may still be ignored.
+            with self.lock:
+                self.proc.terminate()
+                self.proc.wait(timeout=2)
+        return self.trusted
+
+    def type_text(self, text: str) -> bool:
+        if not self.check_trust():
+            return False
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        return bool(self._ask(f"T {encoded}", "typed", 10.0 + len(text) / 50))
+
+    def action(self, action: str) -> bool:
+        if action in NEEDS_TRUST and not self.trusted and not self.check_trust():
+            return False
+        return super().action(action)
+
+    def extradispatch(self, action: str) -> bool:
+        if action == "lock":
+            self.send("K 9 20")
+            self.send("K 0 0")
+            return True
+        if action == "mission":
+            if DRY_RUN:
+                print("dry mission", flush=True)
+                return True
+            return subprocess.run(["/usr/bin/open", "-a", "Mission Control"], capture_output=True).returncode == 0
+        return bool(DRY_RUN) or super().extradispatch(action)
+
+
+class WholeWrites:
+    """A serial port whose writes never mix, whoever writes."""
+
+    def __init__(self, port) -> None:
+        self._port = port
+        self._lock = threading.Lock()
+        self._is_torn = False
+
+    def write(self, data: bytes) -> int:
+        with self._lock:
+            try:
+                done = self._port.write(b"\n" + data if self._is_torn else data)
+                self._is_torn = False
+                return done
+            except Exception:
+                self._is_torn = True
+                raise
+
+    def __getattr__(self, name: str):
+        return getattr(self._port, name)
+
+
+class UsbState(BridgeState):
+    """What the bridge keeps about the USB side. Lines of the link go to the hub."""
+
+    def __init__(self, token: str, hub: "Hub") -> None:
+        super().__init__(token, injector=HubInjector(HID_HELPER))
+        self.hub = hub
+
+    def _process_serial_line(self, line: str) -> None:
+        text = line.strip("\r\n")
+        if not text.lstrip().startswith(("KBOUT ", "{")):
+            found = re.search(r"KBHUB (\{.*\})\s*$|KBMIC ([A-Za-z0-9+/=]+)\s*$", text)
+            if found:
+                self.last_badge_rx = time.time()
+                self.hub.usb.receive(found.group(1), found.group(2))
+                return
+        super()._process_serial_line(line)
+
+
+class UsbLink:
+    name = "USB"
+
+    def __init__(self, hub: "Hub", port: str | None) -> None:
+        self.hub, self.fixed = hub, port
+        self.is_linked = False
+        self.greeted = 0.0
+        self.quiet_until = 0.0
+        self.trouble = ""
+
+    @property
+    def is_up(self) -> bool:
+        return bool(self.hub.state.serial)
+
+    def send(self, message: dict) -> None:
+        port = self.hub.state.serial
+        if port:
+            try:
+                port.write(b'{"cmd":"hub","id":-1,"m":' + pack(message) + b"}\n")
+            except Exception:
+                pass
+
+    def ping(self) -> None:
+        port = self.hub.state.serial
+        if port:
+            try:
+                port.write(json.dumps({"cmd": "bridge_ping", "id": -1, "epoch": int(time.time())}).encode("ascii") + b"\n")
+            except Exception:
+                pass
+
+    def greet(self) -> None:
+        self.greeted = time.monotonic()
+        self.send(self.hub.hello())
+
+    def receive(self, message: str | None, audio: str | None) -> None:
+        try:
+            if audio:
+                self.hub.on_audio(self, base64.b64decode(audio, validate=True))
+                return
+            given = json.loads(message or "")
+        except (ValueError, binascii.Error):
+            return
+        if not isinstance(given, dict):
+            return
+        if given.get("t") == "hello":
+            if not self.is_linked:
+                say(f"Badge connected via USB (firmware {clean(given.get('fw'))})")
+            self.is_linked = True
+            # The badge may answer a hello with its own. That must not go round in circles.
+            if time.monotonic() - self.greeted > 3:
+                self.greet()
+            self.hub.send_all_to(self)
+        else:
+            self.hub.on_message(self, given)
+
+    def release(self, seconds: float) -> None:
+        """Leaves the port to another program for a while."""
+        self.quiet_until = time.monotonic() + seconds
+        if seconds > 0:
+            self._close()
+
+    def _find(self) -> str | None:
+        if self.fixed:
+            return self.fixed if os.path.exists(self.fixed) else None
+        return find_keybox_serial_port() if glob.glob("/dev/cu.usbmodem*") else None
+
+    def _close(self) -> None:
+        state = self.hub.state
+        with state.serial_lock:
+            port, state.serial = state.serial, None
+        if port:
+            try:
+                port.close()
+            except Exception:
+                pass
+            self.hub.forget(self)
+            if self.is_linked:
+                say("Badge disconnected from USB")
+            self.is_linked = False
+
+    def run(self) -> None:
+        state = self.hub.state
+        while not state.stop_event.is_set():
+            try:
+                name = self._find() if time.monotonic() >= self.quiet_until else None
+                if name:
+                    state.attach_serial(name)
+                    with state.serial_lock:
+                        state.serial.timeout = 0.5
+                        state.serial = WholeWrites(state.serial)
+                    if self.trouble:
+                        self.trouble = ""
+                    say("USB cable connected")
+                    self.ping()
+                    self.greet()
+                    self.hub.send_all_to(self)
+                    self._read(state.serial)
+            except Exception as error:
+                if str(error) != self.trouble:
+                    self.trouble = str(error)
+                    say(f"The USB port did not open: {error}")
+            self._close()
+            state.stop_event.wait(1.5)
+
+    def _read(self, port) -> None:
+        buffer = bytearray()
+        state = self.hub.state
+        while not state.stop_event.is_set() and state.serial is port:
+            try:
+                data = port.read(1)
+                if data and port.in_waiting:
+                    data += port.read(port.in_waiting)
+            except Exception:
+                return
+            buffer.extend(data)
+            while (end := buffer.find(b"\n")) >= 0:
+                line = bytes(buffer[:end])
+                del buffer[:end + 1]
+                try:
+                    state._process_serial_line(line.decode("utf-8", "ignore"))
+                except Exception as error:
+                    say(f"A line from the badge was not understood ({type(error).__name__})")
+            if len(buffer) > 20000:
+                buffer.clear()
+
+
+def clean(value) -> str:
+    return re.sub(r"[^\w. -]", "", str(value))[:20] or "unknown"
+
+
+class WifiLink:
+    name = "Wi-Fi"
+
+    def __init__(self, hub: "Hub", sock: socket.socket) -> None:
+        self.hub, self.sock = hub, sock
+        self.writing = threading.Lock()
+        self.buffer = bytearray()
+        self.is_open = True
+        self.cipher: Cipher | None = None
+        self.last_sent = self.last_got = time.monotonic()
+
+    def send(self, message: dict) -> None:
+        with self.writing:
+            if not self.is_open:
+                return
+            try:
+                self.sock.sendall(self.cipher.seal(b"J" + pack(message)))
+                self.last_sent = time.monotonic()
+            except OSError:
+                self.close()
+
+    def close(self) -> None:
+        self.is_open = False
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
+    def _more(self) -> bool:
+        """Waits up to the timeout of the socket. False once the other end is gone."""
+        try:
+            data = self.sock.recv(8192)
+        except TimeoutError:
+            return True
+        except OSError:
+            return False
+        self.buffer += data
+        return bool(data)
+
+    def _next(self) -> bytes | None:
+        body = take_frame(self.buffer)
+        if body is None:
+            return None
+        plain = self.cipher.open(body)
+        self.last_got = time.monotonic()
+        return plain
+
+    def shake_hands(self, token: str) -> dict | None:
+        """The hello of the badge, once it has shown that it knows the token."""
+        end = time.monotonic() + HANDSHAKE_S
+        self.sock.settimeout(0.5)
+        hs = secrets.token_bytes(16)
+        self.sock.sendall(b"KBH1" + hs)
+        while self.is_open and time.monotonic() < end:
+            if not self.cipher and len(self.buffer) >= 20:
+                if self.buffer[:4] != b"KBC1":
+                    return None
+                self.cipher = Cipher(derive_key(token, hs, bytes(self.buffer[4:20])), TO_BADGE)
+                del self.buffer[:20]
+                self.send(self.hub.hello())
+            plain = self._next() if self.cipher else None
+            if plain is not None:
+                given = json.loads(plain[1:].decode("utf-8")) if plain[:1] == b"J" else None
+                return given if isinstance(given, dict) and given.get("t") == "hello" else None
+            if not self._more():
+                return None
+        return None
+
+    def run(self) -> None:
+        """Reads until the badge is gone, or sends something that nobody with the key would send."""
+        self.sock.settimeout(1.0)
+        while self.is_open:
+            while (plain := self._next()) is not None:
+                if plain[:1] == b"A":
+                    self.hub.on_audio(self, plain[1:])
+                elif plain[:1] == b"J":
+                    given = json.loads(plain[1:].decode("utf-8"))
+                    if isinstance(given, dict):
+                        self.hub.on_message(self, given)
+            now = time.monotonic()
+            if now - self.last_got > LOST_AFTER:
+                return
+            if now - self.last_sent > PING_AFTER:
+                self.send({"t": "ping"})
+            if not self._more():
+                return
+
+
+class Hands:
+    """What the assistant can do, on this Mac and on the badge that asked."""
+
+    def __init__(self, hub: "Hub") -> None:
+        self.hub = hub
+        self.link = None
+        self.lock = threading.Lock()
+        self.number = 0
+        self.replies: queue.Queue = queue.Queue()
+
+    def tell(self, message: dict) -> None:
+        self.link.send(fit({**message, "t": "said", "ok": True, "text": cut(message["text"], 160, "…")}))
+
+    def show(self, message: dict) -> None:
+        if message.get("t") == "said":
+            self.tell(message)
+        else:
+            self.link.send(fit(message))
+
+    def eye_helper(self) -> Helper:
+        return Helper()
+
+    def note(self, text: str) -> None:
+        say(text)
+
+    def config(self) -> dict:
+        return keybox_today.load_config()
+
+    def front_app(self) -> str:
+        front = subprocess.run(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=3).stdout.strip()
+        name = subprocess.run(["/usr/bin/lsappinfo", "info", "-only", "name", front], capture_output=True, text=True, timeout=3).stdout
+        found = re.search(r'="(.*)"', name)
+        return found.group(1) if found else "unknown"
+
+    def _ask_badge(self, message: dict) -> dict | None:
+        with self.lock:
+            self.number += 1
+            while not self.replies.empty():
+                self.replies.get_nowait()
+            self.link.send(fit({"t": "ask", "n": self.number, **message}))
+            end = time.monotonic() + 15
+            while (left := end - time.monotonic()) > 0:
+                try:
+                    reply = self.replies.get(timeout=left)
+                except queue.Empty:
+                    break
+                if reply.get("n") == self.number:
+                    return reply
+            return None
+
+    def badge_names(self, kind: str) -> list[tuple[int, str]] | None:
+        reply = self._ask_badge({"a": "names", "k": kind})
+        return [(int(slot), str(name)) for slot, name in reply["l"]] if reply and reply.get("ok") else None
+
+    def badge_do(self, message: dict) -> tuple[str, bool]:
+        reply = self._ask_badge(message)
+        if not reply:
+            return "The badge did not answer.", False
+        return ("Done.", True) if reply.get("ok") else (f"The badge says: {reply.get('err') or 'it did not work'}", False)
+
+    def type_text(self, text: str) -> bool:
+        return self.hub.state.injector.type_text(text)
+
+    def mac_action(self, action: str) -> bool:
+        return self.hub.state.injector.action(action)
+
+    def save_note(self, text: str) -> None:
+        self.hub._note(text)
+
+    def agents_report(self) -> str:
+        with self.hub.agents_lock:
+            return self.hub.agents.report() or "No session is running."
+
+
+class Hub:
+    def __init__(self, token: str, port: str | None, link_port: int) -> None:
+        self.token, self.link_port = token, link_port
+        self.name = cut(mac_name(), 60)
+        self.state = UsbState(token, self)
+        self.usb = UsbLink(self, port)
+        self.wifi: WifiLink | None = None
+        self.wifi_lock = threading.Lock()
+        self.strangers = threading.BoundedSemaphore(MAX_STRANGERS)
+        self.agents = AgentWatch(Path.home())
+        self.agents_lock = threading.Lock()
+        self.today = keybox_today.Today()
+        self.speech = Speech()
+        self.speed = keybox_tools.SpeedTest(self.broadcast)
+        self.asked_tools: set[str] = set()
+        self.hands = Hands(self)
+        self.assistant = Assistant(self.hands)
+        self.working: Recording | None = None
+        self.recording: tuple[object, Recording] | None = None
+        self.recording_lock = threading.Lock()
+        self.jobs: queue.Queue = queue.Queue()
+        self.last_list: dict | None = None
+        self.last_today: dict | None = None
+        self.last_hello: tuple = ()
+        self.last_counts = ""
+        self.refused_at = 0.0
+
+    # Messages out
+
+    def links(self) -> list:
+        return [link for link in (self.usb if self.usb.is_up else None, self.wifi) if link]
+
+    def broadcast(self, message: dict) -> None:
+        message = fit(message)
+        for link in self.links():
+            link.send(message)
+
+    def hello(self) -> dict:
+        return {"t": "hello", "mac": self.name, "epoch": int(time.time()),
+                "tz": time.localtime().tm_gmtoff // 60, "type": self.state.injector.trusted, "ai": bool(self.assistant.key)}
+
+    def send_all_to(self, link) -> None:
+        with self.agents_lock:
+            agents = self.agents.list_message()
+        link.send(fit(agents))
+        link.send(fit(self.today.message()))
+
+    # Messages in
+
+    def on_message(self, link, given: dict) -> None:
+        kind = given.get("t")
+        if kind == "get":
+            self._details(link, str(given.get("id") or ""))
+        elif kind == "rec":
+            self._record(link, given)
+        elif kind == "hid":
+            for line in (given.get("l") or [])[:HID_LINES] if isinstance(given.get("l"), list) else []:
+                if isinstance(line, str) and KBHID_LINE.match(line):
+                    self.state.injector.send(line)
+        elif kind == "do":
+            action = str(given.get("a") or "")
+            ok = action in ACTIONS and self.state.injector.action(action)
+            link.send(fit({"t": "did", "a": cut(action, 20), "ok": bool(ok)}))
+        elif kind == "tool":
+            self._tool(link, given.get("a"))
+        elif kind == "may":
+            self.assistant.approve(given)
+        elif kind == "ans":
+            self.hands.replies.put(given)
+
+    def _tool(self, link, tool) -> None:
+        if tool == "speed":
+            self.speed.start()
+        elif tool == "stop":
+            self.speed.stop()
+        elif tool in TOOLS and tool not in self.asked_tools:
+            self.asked_tools.add(tool)
+            threading.Thread(target=self._answer_tool, args=(link, tool), daemon=True).start()
+
+    def _answer_tool(self, link, tool: str) -> None:
+        try:
+            link.send(fit(TOOLS[tool]()))
+        except Exception as error:
+            say(f"{tool}: {type(error).__name__}")
+        finally:
+            self.asked_tools.discard(tool)
+
+    def _details(self, link, key: str) -> None:
+        with self.agents_lock:
+            message = self.agents.detail_message(key)
+            self.agents.poll()
+            listed = self.agents.list_message()
+        link.send(fit(message or {"t": "agent", "id": cut(key, 8), "name": "", "st": "idle", "at": 0, "ask": "", "text": ""}))
+        self._show_list(listed)
+
+    def _record(self, link, given: dict) -> None:
+        with self.recording_lock:
+            if given.get("on") or given.get("drop"):
+                self._give_up()
+            if given.get("on"):
+                self.recording = (link, Recording(given["to"] if given.get("to") in ("note", "ask") else "type"))
+                return
+            whose, recording = self.recording or (None, None)
+            if whose is not link:
+                return
+            self.recording = None
+            if not given.get("drop"):
+                self.working = recording
+                self.jobs.put((link, recording))
+
+    def _give_up(self) -> None:
+        """Nobody waits any more for what was said last."""
+        if self.working:
+            self.working.stop.set()
+            self.assistant.cancel()
+
+    def on_audio(self, link, data: bytes) -> None:
+        with self.recording_lock:
+            whose, recording = self.recording or (None, None)
+            if whose is link:
+                recording.add(data)
+                if recording.purpose != "ask" or not self.assistant.key:
+                    self.speech.listen_early(recording)
+
+    def forget(self, link) -> None:
+        """Whatever a lost link has left half done: a key that is still down, words nobody finished."""
+        self.state.injector.send("K 0 0")
+        self.speed.stop()
+        with self.recording_lock:
+            if self.recording and self.recording[0] is link:
+                self.recording = None
+            if self.hands.link is link:
+                self._give_up()
+
+    # Speech
+
+    def transcribe(self) -> None:
+        while (job := self.jobs.get()) is not None:
+            link, recording = job
+            began = time.monotonic()
+            if recording.purpose == "ask" and self.assistant.key:
+                self._assist(link, recording)
+                continue
+            try:
+                text = self.speech.text_of(recording)
+                if recording.stop.is_set():
+                    say("Speech: cancelled")
+                    continue
+                answer = self._deliver(text, recording.purpose) if text else {"ok": False, "err": "silence"}
+            except LookupError:
+                answer = {"ok": False, "err": "model"}
+            except Exception as error:
+                say(f"Speech failed: {error}")
+                answer = {"ok": False, "err": "failed"}
+            say(f"Speech: {recording.seconds:.1f} s, {answer.get('how') or answer.get('err')}, took {time.monotonic() - began:.1f} s")
+            self.broadcast({"t": "said", **answer})
+
+    def _assist(self, link, recording: Recording) -> None:
+        self.hands.link = link
+        began = time.monotonic()
+        answer = {"t": "said", "ok": False, "err": "silence"}
+        try:
+            if recording.stop.is_set():
+                return
+            if heard := self.speech.hear(recording):
+                self.hands.tell({"how": "heard", "text": heard[0]})
+                answer = self.assistant.handle(heard, recording.stop)
+        except LookupError:
+            answer = {"t": "said", "ok": False, "err": "model"}
+        except Exception as error:
+            say(f"The assistant failed: {type(error).__name__}: {error}")
+            answer = {"t": "said", "ok": False, "err": "failed"}
+        result = (answer.get("how") or answer.get("err")) if answer else "cancelled"
+        say(f"Assistant: {recording.seconds:.1f} s of speech, {result}, took {time.monotonic() - began:.1f} s")
+        if answer and not recording.stop.is_set():
+            link.send(fit({**answer, "text": cut(answer.get("text", ""), 600, "…")}))
+
+    def _deliver(self, text: str, purpose: str) -> dict:
+        shown = cut(text, 600, "…")
+        if purpose == "note":
+            self._note(text)
+            return {"ok": True, "how": "note", "text": shown}
+        if self.state.injector.type_text(text):
+            return {"ok": True, "how": "typed", "text": shown}
+        if DRY_RUN:
+            print("dry copy", flush=True)
+        else:
+            subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"), check=True, timeout=5, env={**os.environ, "LC_CTYPE": "UTF-8"})
+        return {"ok": True, "how": "copied", "text": shown}
+
+    def _note(self, text: str) -> None:
+        path = keybox_today.notes_path(keybox_today.load_config())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        heading = time.strftime("## %Y-%m-%d")
+        old = path.read_text(encoding="utf-8") if path.exists() else ""
+        days = re.findall(r"^## .*$", old, re.M)
+        start = "" if not old or old.endswith("\n") else "\n"
+        if not days or days[-1].strip() != heading:
+            start += f"{chr(10) if old else ''}{heading}\n\n"
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(f"{start}- {time.strftime('%H:%M')} {text}\n")
+
+    # Wi-Fi
+
+    def answer_calls(self, sock: socket.socket) -> None:
+        while not self.state.stop_event.is_set():
+            try:
+                data, sender = sock.recvfrom(64)
+                if len(data) == 14 and data.startswith(b"KBHUB?"):
+                    sock.sendto(b"KBHUB!" + data[6:], sender)
+            except OSError:
+                self.state.stop_event.wait(0.5)
+
+    def accept(self, server: socket.socket) -> None:
+        while not self.state.stop_event.is_set():
+            try:
+                sock, _ = server.accept()
+            except OSError:
+                self.state.stop_event.wait(0.5)
+                continue
+            if not self.strangers.acquire(blocking=False):
+                sock.close()
+                continue
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock: socket.socket) -> None:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        link = WifiLink(self, sock)
+        hello = None
+        try:
+            hello = link.shake_hands(self.token)
+        except InvalidTag:
+            if time.monotonic() - self.refused_at > 60 or not self.refused_at:
+                self.refused_at = time.monotonic()
+                say("Refused a badge with another token. Plug it in and run: keybox link-mac")
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.strangers.release()
+        if not hello:
+            link.close()
+            return
+        with self.wifi_lock:
+            before, self.wifi = self.wifi, link
+        if before:
+            before.close()
+            self.forget(before)
+        say(f"Badge connected via Wi-Fi (firmware {clean(hello.get('fw'))})")
+        try:
+            self.send_all_to(link)
+            link.run()
+        except (InvalidTag, OSError, ValueError):
+            pass
+        except Exception as error:
+            say(f"The Wi-Fi link stopped: {type(error).__name__}")
+        link.close()
+        self.forget(link)
+        with self.wifi_lock:
+            was_last = self.wifi is link
+            if was_last:
+                self.wifi = None
+        if was_last:
+            say("Badge disconnected from Wi-Fi")
+
+    # What goes on by itself
+
+    def _show_list(self, listed: dict) -> None:
+        if listed != self.last_list:
+            self.last_list = listed
+            self.broadcast(listed)
+
+    def watch_agents(self) -> None:
+        with self.agents_lock:
+            self.agents.poll()
+            events, listed, counts = self.agents.take_events(), self.agents.list_message(), self.agents.counts()
+        self._show_list(listed)
+        for event in events:
+            self.broadcast(event)
+        line = f"Agents: {counts['work']} working, {counts['ask']} waiting for you, {counts['done']} done, {counts['limit']} out of quota, {counts['idle']} idle"
+        if line != self.last_counts:
+            self.last_counts = line
+            say(line)
+
+    def watch_today(self) -> None:
+        while not self.state.stop_event.is_set():
+            try:
+                self.watch_trust()
+                self.today.refresh()
+                message = self.today.message()
+                if message != self.last_today:
+                    self.last_today = message
+                    self.broadcast(message)
+            except Exception as error:
+                say(f"Calendar, weather or permissions: {type(error).__name__}")
+            self.state.stop_event.wait(5)
+
+    def watch_trust(self) -> None:
+        before = self.state.injector.trusted
+        now = self.state.injector.check_trust()
+        facts = (now, time.localtime().tm_gmtoff, bool(self.assistant.key))
+        if facts != self.last_hello:
+            is_change, self.last_hello = bool(self.last_hello), facts
+            if is_change:
+                self.broadcast(self.hello())
+            if now and not before and is_change:
+                say("Accessibility is allowed now: the badge can type")
+
+    def tick(self) -> None:
+        next_ping = next_poll = 0.0
+        while not self.state.stop_event.is_set():
+            now = time.monotonic()
+            if now >= next_ping:
+                next_ping = now + USB_PING_S
+                self.usb.ping()
+            if now >= next_poll:
+                next_poll = now + 1
+                try:
+                    self.watch_agents()
+                except Exception as error:
+                    say(f"Agents: {type(error).__name__}: {error}")
+            self.state.stop_event.wait(max(0.05, min(next_ping, next_poll) - time.monotonic()))
+
+    def status(self) -> dict:
+        model = self.speech.model
+        return {"usb": self.usb.is_up, "usb_link": self.usb.is_linked, "wifi_link": bool(self.wifi), "agents": self.agents.counts(),
+                "can_type": self.state.injector.trusted, "speech_model": model.name if model else None,
+                "assistant": (self.hands.config().get("ai_model") or MODEL) if self.assistant.key else None,
+                "sees_screen": keybox_eye.allowed()[0] if self.assistant.key else None,
+                "calendar": self.today.message()["cal"], "weather": "wx" in self.today.message(), "weather_error": self.today.weather_error,
+                "city": bool(self.today.config.get("city"))}
+
+
+def make_hub_handler(hub: Hub):
+    class Handler(make_handler(hub.state)):
+        def _json_reply(self, code: int, obj: dict) -> None:
+            if self.command == "GET" and code == 200:
+                obj["hub"] = hub.status()
+            super()._json_reply(code, obj)
+
+        def do_POST(self) -> None:
+            if self.path.split("?")[0] != "/api/release":
+                super().do_POST()
+            elif not self._auth_ok():
+                self._json_reply(403, {"ok": False, "err": "authentication required"})
+            else:
+                try:
+                    size = min(200, int(self.headers.get("Content-Length", "0")))
+                    seconds = min(600.0, max(0.0, float(json.loads(self.rfile.read(size))["seconds"])))
+                except (ValueError, KeyError, TypeError):
+                    self._json_reply(400, {"ok": False, "err": "seconds"})
+                    return
+                hub.usb.release(seconds)
+                self._json_reply(200, {"ok": True})
+
+    return Handler
+
+
+def open_ports(link_port: int, http_port: int, hub: Hub):
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    http = ThreadingHTTPServer(("0.0.0.0", http_port), make_hub_handler(hub))
+    udp.bind(("0.0.0.0", link_port))
+    tcp.bind(("0.0.0.0", link_port))
+    tcp.listen(8)
+    return udp, tcp, http
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="KeyBox hub")
+    parser.add_argument("--port", help="the badge's /dev/cu.usbmodem... (default: found by itself)")
+    parser.add_argument("--no-serial", action="store_true", help="leave USB alone")
+    parser.add_argument("--http-port", type=int, default=HTTP_PORT)
+    parser.add_argument("--link-port", type=int, default=LINK_PORT)
+    args = parser.parse_args()
+
+    for busy in (args.http_port, args.link_port):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", busy)) == 0:
+                raise SystemExit(f"Port {busy} is in use. Stop the other `keybox hub` or `keybox bridge` first.")
+
+    hub = Hub(load_or_make_token(), args.port, args.link_port)
+    try:
+        udp, tcp, http = open_ports(args.link_port, args.http_port, hub)
+    except OSError as error:
+        hub.state.injector.close()
+        hub.speech.close()
+        raise SystemExit(f"The hub could not open its ports: {error}")
+
+    stop = hub.state.stop_event
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda *_: stop.set())
+
+    say(f"KeyBox hub is running on {hub.name}. Commands on port {args.http_port}, badge on port {args.link_port}.")
+    hub.watch_trust()
+    if not hub.state.injector.trusted:
+        say("The badge cannot type yet. Allow it in System Settings, Privacy & Security, Accessibility:")
+        say(f"  add the program that started this hub (Terminal, or {keybox_today.program_to_allow(sys.executable)} after hub-install).")
+        say("  Until then, speech goes to the clipboard.")
+    if not hub.speech.model:
+        say("Speech is off: it needs `brew install whisper-cpp` and a model in ~/.cache/whisper.cpp")
+    hub.watch_agents()
+
+    jobs = [(hub.tick, ()), (hub.watch_today, ()), (hub.transcribe, ()), (hub.answer_calls, (udp,)), (hub.accept, (tcp,)),
+            (http.serve_forever, (5.0,))]
+    if not args.no_serial:
+        jobs.append((hub.usb.run, ()))
+    if hub.assistant.key:
+        say("Voice assistant is on: hold OK on the badge and say what to do")
+        if not keybox_eye.allowed()[0]:
+            say("It cannot see the screen yet. Ask it something about the screen: macOS then asks whether this program may record the screen.")
+        threading.Thread(target=hub.assistant.warm_up, daemon=True).start()
+    for job, given in jobs:
+        threading.Thread(target=job, args=given, daemon=True).start()
+    try:
+        while not stop.wait(3600):
+            pass
+    finally:
+        stop.set()
+        hub.usb._close()
+        if hub.wifi:
+            hub.wifi.close()
+        hub.state.injector.close()
+        hub.speech.close()
+        say("KeyBox hub stopped")
+
+
+if __name__ == "__main__":
+    main()

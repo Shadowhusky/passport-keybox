@@ -1,0 +1,15 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# Every original stock partition below is kept byte-identical at its exact offset/size/type/subtype/label.
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x300000,
+imgstore, data, 0x82,    0x310000, 0x20000,
+imgframe, data, 0x82,    0x330000, 0x26000,
+cardid,   data, nvs,     0x356000, 0x4000,
+imguser,  data, 0x82,    0x35a000, 0x20000,
+audio,    data, 0x82,    0x37a000, 0x80000,
+imgava,   data, 0x82,    0x3fa000, 0x100000,
+# KeyBox additions live only in unused top flash space (strictly above 0x4fa000).
+otadata,  data, ota,     0x4fa000, 0x2000,
+keyvault, data, nvs,     0x4fc000, 0xe000,
+ota_0,    app,  ota_0,   0x510000, 0x2f0000,

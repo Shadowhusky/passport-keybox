@@ -1,0 +1,96 @@
+wait 200
+shot home
+battery 9
+tap 1
+shot home-sel-lowbatt
+battery 100
+long 1
+link 1
+open 3 0
+shot long-totp-menu
+tap 1
+wait 2500
+shot long-totp-menu-scroll
+open 4 0
+shot long-vault-menu
+open 5 0
+shot long-macros
+open 6 0
+shot long-http
+open 9 0
+shot long-wol
+open 30 0
+shot long-totp
+tap 1
+tap 1
+shot long-totp-w
+open 31 0
+shot long-login
+hold 0
+shot long-login-shown
+tap 1
+shot long-login-2
+tap 1
+hold 0
+shot long-login-3
+tap 2
+shot long-login-armed
+open 13 0
+hold 1
+hold 1
+long 0
+empty 1
+open 3 0
+shot empty-totp
+open 4 0
+shot empty-vault
+open 5 0
+shot empty-macro
+open 6 0
+shot empty-http
+open 9 0
+shot empty-wol
+open 30 0
+shot empty-totp-live
+open 31 0
+shot empty-login-live
+open 36 0
+wait 500
+shot empty-finder
+radio 2 0
+open 14 0
+shot empty-nearby
+open 13 0
+hold 1
+hold 1
+shot settings-no-wifi
+empty 0
+link 0
+radio 1 0
+open 32 0
+shot media-offline
+tap 2
+shot media-offline-toast
+open 5 0
+tap 2
+shot macro-offline-toast
+open 30 0
+tap 2
+shot totp-offline
+open 6 0
+tap 1
+tap 2
+shot http-nowifi-toast
+radio 2 1
+wait 5000
+result 1 200
+wait 100
+shot result-ok
+wait 6000
+result 4 0
+wait 100
+shot result-mac-lost
+wait 6000
+trouble 1
+wait 100
+shot trouble-pass

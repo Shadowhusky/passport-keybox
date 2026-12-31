@@ -1,0 +1,140 @@
+wait 300
+shot 01-home
+open 2 0
+shot 02-keys
+open 3 0
+shot 03-totp-menu
+open 4 0
+shot 04-vault-menu
+open 5 0
+shot 05-shortcuts
+open 6 0
+shot 06-http
+open 7 0
+shot 07-remote
+open 8 0
+shot 08-wifi
+open 9 0
+shot 09-wake
+open 10 0
+wait 1500
+shot 10-bluetooth
+open 11 0
+shot 11-tools
+open 12 0
+shot 12-games
+open 13 0
+shot 13-settings-top
+hold 1
+shot 13-settings-mid
+hold 1
+shot 13-settings-end
+radio 2 1
+open 14 0
+wait 600
+shot 14-nearby
+open 15 0
+shot 15-mac
+open 8 0
+shot 08-wifi-on
+link 1
+radio 1 0
+open 30 0
+shot 30-totp
+tap 2
+shot 30-totp-armed
+wait 3500
+shot 30-totp-sent
+open 31 0
+shot 31-login
+hold 0
+shot 31-login-shown
+open 32 0
+shot 32-media
+open 33 0
+shot 33-slides
+open 34 0
+shot 34-mouse
+radio 2 1
+open 35 0
+wait 900
+shot 35-meter
+radio 1 0
+open 10 0
+wait 1500
+hold 1
+tap 2
+wait 2500
+shot 36-finder
+open 37 0
+shot 37-timer
+open 38 0
+shot 38-brightness
+open 39 0
+tap 0
+shot 39-score
+open 40 0
+shot 40-generator
+open 40 3
+tap 2
+wait 1500
+shot 40-dice
+open 41 0
+tap 2
+wait 900
+shot 41-snake
+open 42 0
+tap 2
+wait 700
+shot 42-runner
+open 43 0
+shot 43-torch
+open 44 0
+shot 44-synth
+open 45 0
+shot 45-morse
+open 46 0
+wait 600
+shot 46-spectrum
+open 49 0
+shot 49-timezone
+open 48 1
+shot 48-1-pairing
+open 48 2
+shot 48-2-wifi
+open 48 3
+shot 48-3-keys
+open 48 4
+shot 48-4-http
+open 48 5
+shot 48-5-mac
+open 48 6
+shot 48-6-about
+open 48 7
+shot 48-7-usb
+open 48 8
+shot 48-8-shortcuts
+radio 2 1
+open 48 20
+shot 48-20-web
+radio 1 0
+open 48 20
+shot 48-20-web-off
+open 50 1
+shot 50-1
+open 50 2
+shot 50-2
+open 50 3
+shot 50-3
+open 50 4
+shot 50-4
+open 50 5
+shot 50-5
+hot 0
+open 51 0
+shot 51-phone
+hot -1
+wait 200
+shot 51-phone-failed
+hot 0
+radio 1 0

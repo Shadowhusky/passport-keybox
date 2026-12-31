@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KeyBox</title>
+<style>
+:root{--bg:#0a0f1c;--panel:#182136;--panel2:#26334f;--line:#34435f;--gold:#ffb92e;--cyan:#35cdff;--green:#3fdd9a;--red:#ff6b7d;--text:#f4f7ff;--muted:#93a4c4;color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:640px;padding:16px;background:var(--bg);color:var(--text);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Noto Sans SC",sans-serif}
+header{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+h1{font-size:22px;margin:0;flex:1}
+h2{font-size:17px;margin:0 0 12px}
+section,details{background:var(--panel);border-radius:16px;padding:16px;margin-bottom:12px}
+p{margin:0;color:var(--muted);font-size:14px}
+button{font:inherit;font-weight:600;color:var(--text);background:var(--panel2);border:0;border-radius:12px;min-height:48px;padding:8px 14px;cursor:pointer;overflow-wrap:anywhere}
+button:hover{background:#30405f}
+button:active{background:var(--line)}
+button:disabled{opacity:.5;cursor:default}
+button.main{background:var(--gold);color:#0a0f1c;width:100%;margin-top:16px}
+button.main:hover{background:#ffc654}
+button.small{min-height:40px;font-size:14px;white-space:nowrap;flex:none}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.grid+.sub{margin-top:16px}
+.sub{font-size:14px;color:var(--muted);margin-bottom:8px}
+label{display:block;font-size:14px;color:var(--muted);margin-top:12px}
+input,select,textarea{display:block;width:100%;margin-top:4px;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:46px}
+.check{display:flex;align-items:center;gap:10px;color:var(--text)}
+.check input{width:22px;min-height:22px;height:22px;margin:0}
+.two{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+summary{font-weight:600;cursor:pointer;min-height:28px}
+#say{position:sticky;top:8px;z-index:1;border-radius:12px;padding:12px 14px;margin-bottom:12px;background:#12322c;border:1px solid var(--green);font-size:15px;overflow-wrap:anywhere}
+#say.bad{background:#3a2218;border-color:var(--red)}
+#state{font-size:14px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><h1>KeyBox</h1><span id="state"></span><button class="small" id="lang" type="button"></button></header>
+<div id="say" role="status" hidden></div>
+
+<section id="gate"><form id="fPin">
+<h2 data-t="unlock"></h2><p data-t="unlockWhy"></p>
+<label><span data-t="pin"></span><input id="pin" inputmode="numeric" autocomplete="off" maxlength="6" required></label>
+<button class="main" data-t="unlockBtn"></button></form></section>
+
+<div id="app" hidden>
+<section id="remote">
+<h2 data-t="remote"></h2>
+<p class="sub" data-t="mac"></p><div class="grid" id="mac"></div><p id="macNone" data-t="macNone"></p>
+<p class="sub" data-t="webKeys" style="margin-top:16px"></p><div class="grid" id="keys"></div><p id="keysNone" data-t="none"></p>
+<p class="sub" data-t="wake" style="margin-top:16px"></p><div class="grid" id="wol"></div><p id="wolNone" data-t="none"></p>
+</section>
+
+<details id="dWifi"><summary data-t="wifi"></summary><form id="fWifi">
+<label><span data-t="ssid"></span><input name="ssid" maxlength="32" required autocomplete="off" autocapitalize="none"></label>
+<label><span data-t="pass"></span><input name="pass" type="password" maxlength="63" autocomplete="off"></label>
+<button class="main" id="wifiBtn"></button></form></details>
+
+<details><summary data-t="login"></summary><form id="fVault">
+<label><span data-t="name"></span><input name="label" maxlength="39" required></label>
+<label><span data-t="user"></span><input name="username" maxlength="95" autocomplete="off" autocapitalize="none"></label>
+<label><span data-t="pass"></span><input name="password" type="password" maxlength="127" autocomplete="new-password"></label>
+<label class="check"><input name="auto_enter" type="checkbox" checked><span data-t="enter"></span></label>
+<button class="main" data-t="save"></button></form></details>
+
+<details><summary data-t="totp"></summary><form id="fTotp">
+<label><span data-t="name"></span><input name="label" maxlength="39" required></label>
+<label><span data-t="secret"></span><input name="secret" maxlength="95" required autocomplete="off" autocapitalize="none"></label>
+<div class="two">
+<label><span data-t="digits"></span><select name="digits"><option>6<option>7<option>8</select></label>
+<label><span data-t="period"></span><select name="period"><option>30<option>60</select></label>
+<label><span data-t="algo"></span><select name="algo"><option value="0">SHA1<option value="1">SHA256</select></label></div>
+<button class="main" data-t="save"></button></form></details>
+
+<details><summary data-t="macro"></summary><form id="fMacro">
+<label><span data-t="name"></span><input name="label" maxlength="39" required></label>
+<label><span data-t="kind"></span><select id="kind"><option value="" data-t="kindKeys"></option><option value="text:" data-t="kindText"></option><option value="c:" data-t="kindMedia"></option></select></label>
+<label id="specBox"><span data-t="spec"></span><input name="spec" maxlength="170" required autocomplete="off" autocapitalize="none"></label>
+<label id="mediaBox"><span data-t="mediaKey"></span><select id="media"></select></label>
+<button class="main" data-t="save"></button></form></details>
+
+<details><summary data-t="skey"></summary><form id="fSkey">
+<label><span data-t="place"></span><select name="index" id="skeySlot"></select></label>
+<label><span data-t="name"></span><input name="label" maxlength="39" required></label>
+<label><span data-t="method"></span><select name="method"><option>GET<option>POST</select></label>
+<label><span data-t="url"></span><input name="url" type="url" maxlength="219" required autocomplete="off" placeholder="http://"></label>
+<label><span data-t="header"></span><textarea name="header" rows="2" maxlength="159" placeholder="Authorization: Bearer ..."></textarea></label>
+<label><span data-t="body"></span><input name="body" maxlength="139" autocomplete="off"></label>
+<button class="main" data-t="save"></button></form></details>
+
+<details><summary data-t="wolAdd"></summary><form id="fWol">
+<label><span data-t="place"></span><select name="index" id="wolSlot"></select></label>
+<label><span data-t="name"></span><input name="label" maxlength="28" required></label>
+<label><span data-t="macAddr"></span><input name="mac" maxlength="17" required autocomplete="off" placeholder="AA:BB:CC:DD:EE:FF"></label>
+<button class="main" data-t="save"></button></form></details>
+
+<details><summary data-t="card"></summary><form id="fPass">
+<label><span data-t="cardName"></span><input name="name" maxlength="40"></label>
+<label><span data-t="cardLine"></span><input name="line" maxlength="60"></label>
+<label><span data-t="cardLink"></span><input name="link" type="url" maxlength="200" autocomplete="off" placeholder="https://"></label>
+<button class="main" data-t="save"></button></form></details>
+
+<details><summary data-t="badge"></summary><div class="grid" id="sys" style="margin-top:12px"></div></details>
+</div>
+
+<script>
+const T={
+en:{unlock:'Enter the PIN',unlockWhy:'The badge shows it on its Wi-Fi page. It changes every time.',pin:'PIN',unlockBtn:'Unlock',
+remote:'Remote',mac:'Mac',macNone:'Run keybox hub on the Mac to control it from here.',webKeys:'HTTP keys',wake:'Wake a PC',none:'Nothing saved yet. Add one below.',
+wifi:'Wi-Fi network',ssid:'Network name',pass:'Password',saveJoin:'Save and connect',save:'Save',
+login:'Add a password',name:'Name',user:'User name',enter:'Press Enter after typing',
+totp:'Add a 2FA code',secret:'Setup key',digits:'Digits',period:'Seconds',algo:'Type',
+macro:'Add a shortcut',kind:'Kind',kindKeys:'Key combination',kindText:'Text',kindMedia:'Media key',spec:'Keys or text',mediaKey:'Key',badspec:'The badge cannot type that. Use keys like cmd+shift+4, or English letters.',
+skey:'Add an HTTP key',place:'Save to',free:'A free place',method:'Method',url:'Address',header:'Extra headers, one per line',body:'POST content',
+wolAdd:'Add a PC to wake',macAddr:'MAC address',card:'Pass',cardName:'Your name',cardLine:'One line about you',cardLink:'Link for the code people scan',badge:'Badge',
+sync:'Set the clock',ble:'Switch to Bluetooth',reboot:'Restart',stock:'Original firmware',stockAsk:'Start the original firmware? Your keys stay on the badge.',
+saved:'Saved',sent:'Sent',working:'Working...',done:'Done',failed:'It did not work',lost:'No answer from the badge',
+joining:'Saved. The badge is leaving this hotspot to join your Wi-Fi. Watch its screen.',leaving:'The badge is leaving Wi-Fi, so this page stops here.',
+badpin:'That PIN is not right',full:'No free place. Delete one first.',badsecret:'That setup key is not valid',badmac:'That MAC address is not valid',badurl:'The address must start with http:// or https://',toolong:'That is too long for the badge',badwifi:'Check the network name and password',busy:'The badge is still busy. Try again in a moment.',
+vol_up:'Volume up',vol_down:'Volume down',mute:'Mute',play_pause:'Play / pause',next:'Next',prev:'Previous',lock:'Lock screen',mission:'Mission Control'},
+zh:{unlock:'输入 PIN 码',unlockWhy:'PIN 码显示在胸牌的 Wi-Fi 页面上，每次都不同。',pin:'PIN 码',unlockBtn:'解锁',
+remote:'遥控',mac:'Mac',macNone:'在 Mac 上运行 keybox hub，就能在这里遥控。',webKeys:'HTTP 按键',wake:'唤醒电脑',none:'还没有内容，请在下面添加。',
+wifi:'Wi-Fi 网络',ssid:'网络名称',pass:'密码',saveJoin:'保存并连接',save:'保存',
+login:'添加密码',name:'名称',user:'用户名',enter:'输入后按回车',
+totp:'添加动态验证码',secret:'设置密钥',digits:'位数',period:'秒数',algo:'类型',
+macro:'添加快捷键',kind:'类型',kindKeys:'组合键',kindText:'文字',kindMedia:'媒体键',spec:'按键或文字',mediaKey:'按键',badspec:'胸牌无法输入这些内容。组合键请写成 cmd+shift+4，文字只支持英文字符。',
+skey:'添加 HTTP 按键',place:'保存到',free:'空位',method:'方式',url:'网址',header:'附加请求头，每行一个',body:'POST 内容',
+wolAdd:'添加要唤醒的电脑',macAddr:'MAC 地址',card:'名片',cardName:'你的名字',cardLine:'一句话介绍',cardLink:'二维码里的链接',badge:'胸牌',
+sync:'校准时间',ble:'切换到蓝牙',reboot:'重新启动',stock:'原厂系统',stockAsk:'启动原厂系统？密钥会保留在胸牌里。',
+saved:'已保存',sent:'已发送',working:'正在执行…',done:'已完成',failed:'没有成功',lost:'胸牌没有响应',
+joining:'已保存。胸牌正在关闭热点并连接你的 Wi-Fi，请看胸牌屏幕。',leaving:'胸牌正在断开 Wi-Fi，这个网页会停止工作。',
+badpin:'PIN 码不正确',full:'没有空位，请先删除一个。',badsecret:'设置密钥无效',badmac:'MAC 地址无效',badurl:'网址要以 http:// 或 https:// 开头',toolong:'内容太长，胸牌存不下',badwifi:'请检查网络名称和密码',busy:'胸牌还在忙，请稍后再试。',
+vol_up:'调高音量',vol_down:'调低音量',mute:'静音',play_pause:'播放 / 暂停',next:'下一首',prev:'上一首',lock:'锁定屏幕',mission:'调度中心'}};
+const $=id=>document.getElementById(id);
+let lang='en',picked=false,pin='',hotspot=false,list=null,hideSay=0,watch=0;
+const t=k=>T[lang][k]||k;
+
+function say(text,bad,stay){
+  clearTimeout(hideSay);
+  $('say').textContent=text;$('say').className=bad?'bad':'';$('say').hidden=false;
+  if(!stay)hideSay=setTimeout(()=>$('say').hidden=true,bad?6000:3000);
+}
+async function api(path,data){
+  const o={signal:AbortSignal.timeout?AbortSignal.timeout(12000):undefined};
+  if(data){o.method='POST';o.headers={'Content-Type':'application/json'};o.body=JSON.stringify({...data,pin});}
+  const r=await fetch(path,o);
+  return r.json();
+}
+const why=r=>T[lang][r.code]||r.err||t('failed');
+
+function button(box,text,run){
+  const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=run;$(box).append(b);
+}
+function slots(id,items,max){
+  $(id).replaceChildren(new Option(t('free'),-1),...items.map(x=>new Option(x.label,x.i)));
+  if(items.length>=max)$(id).options[0].disabled=true,$(id).selectedIndex=1;
+}
+const MEDIA=[['play','play_pause'],['next','next'],['prev','prev'],['mute','mute'],['vol+','vol_up'],['vol-','vol_down']];
+function kinds(){
+  const k=$('kind').value,f=$('fMacro').spec;
+  $('specBox').hidden=k==='c:';$('mediaBox').hidden=k!=='c:';
+  f.required=k!=='c:';f.placeholder=k?'':'cmd+shift+4';
+}
+function draw(){
+  document.documentElement.lang=lang==='zh'?'zh-CN':'en';
+  document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));
+  $('lang').textContent=lang==='zh'?'English':'中文';
+  const m=$('media').selectedIndex;$('media').replaceChildren(...MEDIA.map(([v,k])=>new Option(t(k),v)));if(m>0)$('media').selectedIndex=m;kinds();
+  $('wifiBtn').textContent=t(hotspot?'saveJoin':'save');
+  $('gate').hidden=!!list;$('app').hidden=!list;$('remote').hidden=hotspot;
+  if(!list)return;
+  for(const id of ['mac','keys','wol','sys'])$(id).replaceChildren();
+  if(list.mac)['vol_down','vol_up','mute','play_pause','prev','next','lock','mission'].forEach(a=>button('mac',t(a),()=>press(a)));
+  list.keys.forEach(k=>button('keys',k.label,()=>fire('/api/key',{i:k.i})));
+  list.wol.forEach(k=>button('wol',k.label,()=>fire('/api/wol',{i:k.i})));
+  $('macNone').hidden=list.mac;$('keysNone').hidden=!!list.keys.length;$('wolNone').hidden=!!list.wol.length;
+  if(!hotspot)button('sys',t('sync'),()=>fire('/api/sys',{cmd:'sync'}));
+  button('sys',t('ble'),()=>system('ble'));
+  button('sys',t('reboot'),()=>system('reboot'));
+  button('sys',t('stock'),()=>confirm(t('stockAsk'))&&system('stock'));
+  if(list.pass)for(const k of ['name','line','link'])$('fPass')[k].defaultValue=list.pass[k];
+  slots('skeySlot',list.keys,8);slots('wolSlot',list.wol,4);
+}
+async function follow(){
+  const mine=++watch;
+  for(let i=0;i<40&&mine===watch;i++){
+    await new Promise(r=>setTimeout(r,400));
+    const s=await api('/api/status');
+    if(mine!==watch)return;
+    if(!s.job_busy){say(s.job_ok?t('done'):t('failed')+(s.job_msg?': '+s.job_msg:''),!s.job_ok);return;}
+  }
+}
+async function fire(path,data){
+  say(t('working'),false,true);
+  try{
+    const r=await api(path,data);
+    if(!r.ok)return say(r.code==='badpin'?why(r):t('busy'),true);
+    await follow();
+  }catch(e){say(t('lost'),true);}
+}
+async function press(act){
+  try{const r=await api('/api/bridge',{act});r.ok?say(t('sent')):say(why(r),true);}catch(e){say(t('lost'),true);}
+}
+async function system(cmd){
+  try{const r=await api('/api/sys',{cmd});r.ok?say(t('leaving'),false,true):say(why(r),true);}catch(e){say(t('lost'),true);}
+}
+async function load(){
+  const r=await api('/api/list',{});
+  if(!r.ok)throw r;
+  list=r;draw();
+}
+function form(id,path,after){
+  $(id).onsubmit=async e=>{
+    e.preventDefault();
+    const f=e.target,b=f.querySelector('.main'),d=Object.fromEntries(new FormData(f));
+    for(const k of ['index','digits','period','algo'])if(k in d)d[k]=+d[k];
+    if(f.auto_enter)d.auto_enter=f.auto_enter.checked;
+    if('spec' in d)d.spec=$('kind').value+($('kind').value==='c:'?$('media').value:d.spec);
+    b.disabled=true;
+    try{
+      const r=await api(path,d);
+      if(!r.ok)say(why(r),true);
+      else{f.reset();kinds();if(after)after(r);else{say(t('saved'));await load();}}
+    }catch(x){say(t('lost'),true);}
+    b.disabled=false;
+  };
+}
+$('fPin').onsubmit=async e=>{
+  e.preventDefault();pin=$('pin').value.trim();
+  try{await load();$('say').hidden=true;if(hotspot)$('dWifi').open=true;}catch(r){say(r.code?why(r):t('lost'),true);$('pin').select();}
+};
+form('fWifi','/api/wifi',()=>say(t(hotspot?'joining':'saved'),false,hotspot));
+form('fVault','/api/vault');form('fTotp','/api/totp');form('fMacro','/api/macro');form('fSkey','/api/skey');form('fWol','/api/wolcfg');form('fPass','/api/pass');
+$('kind').onchange=kinds;
+$('lang').onclick=()=>{lang=lang==='zh'?'en':'zh';picked=true;draw();};
+(async()=>{
+  draw();
+  try{
+    const s=await api('/api/status');
+    hotspot=!!s.hotspot;if(!picked)lang=s.lang==='zh'?'zh':'en';
+    $('state').textContent=(s.ip||'')+' · v'+s.fw;draw();
+  }catch(e){say(t('lost'),true);}
+})();
+</script>
+</body>
+</html>

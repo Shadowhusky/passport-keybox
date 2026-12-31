@@ -1,0 +1,34 @@
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  host:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: pip install -r requirements.txt
+      - name: Plain C parts
+        run: |
+          mkdir -p build-host
+          clang -std=c11 -O2 -Wall -Wextra -I main/core tests/host_test.c main/core/kb_input.c main/core/hid_defs.c main/core/totp.c main/core/rec_fmt.c -o build-host/host_tests
+          ./build-host/host_tests
+      - name: Typing engine
+        run: python tests/run_hid_sim.py
+      - name: Every page, both languages
+        run: python tools/sim/run.py tools/sim/pages.txt tools/sim/faces.txt tools/sim/assistant.txt tools/sim/tools.txt tools/sim/flows.txt tools/sim/stress.txt > pages.log || { grep PROBLEM pages.log; exit 1; }
+      - name: Installer
+        run: python tests/test_install.py
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.3
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py build

@@ -1,0 +1,810 @@
+#!/usr/bin/env python3
+"""A made-up badge against a real hub, with a home folder of its own. Nothing is typed, copied or played.
+
+    .venv/bin/python tools/mac/test_hub.py            all checks, about a minute
+    .venv/bin/python tools/mac/test_hub.py --vector   the numbers to compare a firmware with
+"""
+from __future__ import annotations
+import base64
+import hashlib
+import hmac
+import json
+import os
+import pty
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import tty
+import urllib.request
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import keybox_tools
+from keybox_assistant import is_harmless
+
+HERE = Path(__file__).resolve().parent
+TOKEN = "test-token-0123456789abcdef"
+MODELS = Path.home() / ".cache" / "whisper.cpp"
+
+
+class Badge:
+    """The badge's side of docs/link-protocol.md. It shares no code with the hub, on purpose."""
+
+    def __init__(self, port: int, token: str = TOKEN) -> None:
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.sent = self.received = 0
+        self.last_sent = time.monotonic()
+        self.kept: list[dict] = []
+        start = self._read(20)
+        assert start[:4] == b"KBH1"
+        cs = os.urandom(16)
+        self.sock.sendall(b"KBC1" + cs)
+        self.aes = AESGCM(self.key(token, start[4:], cs))
+
+    @staticmethod
+    def key(token: str, hs: bytes, cs: bytes) -> bytes:
+        return hmac.new(token.encode(), b"keybox-link" + hs + cs, hashlib.sha256).digest()
+
+    @staticmethod
+    def nonce(direction: int, counter: int) -> bytes:
+        return struct.pack(">B3xQ", direction, counter)
+
+    def _read(self, n: int) -> bytes:
+        data = b""
+        while len(data) < n:
+            part = self.sock.recv(n - len(data))
+            if not part:
+                raise ConnectionError("closed")
+            data += part
+        return data
+
+    def frame(self, kind: bytes, body: bytes) -> bytes:
+        sealed = self.aes.encrypt(self.nonce(2, self.sent), kind + body, None)
+        self.sent += 1
+        self.last_sent = time.monotonic()
+        return struct.pack(">H", len(sealed)) + sealed
+
+    def send(self, **message) -> None:
+        self.sock.sendall(self.frame(b"J", json.dumps(message, ensure_ascii=False).encode()))
+
+    def speak(self, mulaw: bytes) -> None:
+        for at in range(0, len(mulaw), 512):
+            self.sock.sendall(self.frame(b"A", mulaw[at:at + 512]))
+
+    def receive(self) -> dict:
+        n = struct.unpack(">H", self._read(2))[0]
+        plain = self.aes.decrypt(self.nonce(1, self.received), self._read(n), None)
+        self.received += 1
+        assert plain[:1] == b"J" and len(plain) - 1 <= 1100, f"{len(plain) - 1} bytes"
+        return json.loads(plain[1:])
+
+    def wait(self, kind: str, fits=lambda m: True, timeout: float = 8.0) -> dict | None:
+        """The next message of this kind. Others are kept in `kept`."""
+        end = time.monotonic() + timeout
+        while (left := end - time.monotonic()) > 0:
+            if time.monotonic() - self.last_sent > 8:
+                self.send(t="ping")
+            self.sock.settimeout(left)
+            try:
+                message = self.receive()
+            except TimeoutError:
+                return None
+            if message["t"] == kind and fits(message):
+                return message
+            self.kept.append(message)
+        return None
+
+    def greet(self) -> list[dict]:
+        self.send(t="hello", fw="2.0.0", lang="en")
+        return [self.receive() for _ in range(3)]
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def show_vector() -> None:
+    hs, cs = bytes(range(16)), bytes(range(16, 32))
+    key = Badge.key(TOKEN, hs, cs)
+    print(f"token  {TOKEN}\nhs     {hs.hex()}\ncs     {cs.hex()}\nkey    {key.hex()}")
+    for name, direction, plain in (("hub to badge, counter 0", 1, b'J{"t":"ping"}'), ("badge to hub, counter 0", 2, b'J{"t":"ping"}')):
+        sealed = AESGCM(key).encrypt(Badge.nonce(direction, 0), plain, None)
+        print(f"{name}\n  nonce      {Badge.nonce(direction, 0).hex()}\n  plaintext  {plain.hex()}\n  ciphertext {sealed.hex()}"
+              f"\n  frame      {struct.pack('>H', len(sealed)).hex()}{sealed.hex()}")
+
+
+failed: list[str] = []
+
+
+def check(name: str, ok, more: str = "") -> None:
+    print(f"{'ok    ' if ok else 'FAILED'} {name}{f'  ({more})' if more else ''}", flush=True)
+    if not ok:
+        failed.append(name)
+
+
+def packed(entry: dict) -> str:
+    return json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def stamp(at: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + f".{int(at % 1 * 1000):03d}Z"
+
+
+class Home:
+    """Made-up files of Claude Code and Codex."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.sessions = folder / ".claude/sessions"
+        self.project = folder / ".claude/projects/-made-up"
+        self.codex = folder / ".codex/sessions" / time.strftime("%Y/%m/%d")
+        for one in (self.sessions, self.project, self.codex, folder / ".config/keybox", folder / ".cache"):
+            one.mkdir(parents=True)
+        (folder / ".config/keybox/bridge.token").write_text(TOKEN + "\n")
+        (folder / ".cache/whisper.cpp").symlink_to(MODELS)
+        started = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True, env={"LC_ALL": "C"}).stdout
+        self.began = started.strip()
+        self.names: dict[int, str] = {}
+
+    @staticmethod
+    def key(n: int) -> str:
+        return f"00000000-0000-4000-8000-0000{n:08d}"
+
+    def session(self, n: int, status: str, name: str = "", changed: float | None = None, **more) -> None:
+        info = {"pid": os.getpid(), "procStart": self.began, "sessionId": self.key(n), "cwd": "/made/up/Workshop", "kind": "interactive", "entrypoint": "cli",
+                "status": status, "statusUpdatedAt": int((changed or time.time()) * 1000), "startedAt": int(time.time() * 1000) - 60000}
+        name = self.names.setdefault(n, name)
+        info |= {"name": name} if name else {"name": "workshop-3f", "nameSource": "derived"}
+        new = self.sessions / f"{n}.new"
+        new.write_text(json.dumps(info | more))
+        new.rename(self.sessions / f"{n}.json")
+
+    def write(self, n: int, *lines: dict, at: float | None = None) -> None:
+        with open(self.project / f"{self.key(n)}.jsonl", "a") as file:
+            for line in lines:
+                file.write(packed({"parentUuid": None, "isSidechain": False, "timestamp": stamp(at or time.time()), "uuid": os.urandom(4).hex()} | line))
+
+    @staticmethod
+    def asks(text: str) -> dict:
+        return {"type": "user", "message": {"role": "user", "content": text}, "origin": {"kind": "human"}}
+
+    @staticmethod
+    def says(text: str) -> dict:
+        return {"type": "assistant", "message": {"id": os.urandom(4).hex(), "model": "claude", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}
+
+    @staticmethod
+    def uses(name: str, key: str, **given) -> dict:
+        return {"type": "assistant", "message": {"id": os.urandom(4).hex(), "model": "claude", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": key, "name": name, "input": given}]}}
+
+    def rollout(self, n: int, *payloads: dict, originator: str = "codex-tui", source: str = "cli") -> None:
+        path = self.codex / f"rollout-made-up-{self.key(n)}.jsonl"
+        is_new = not path.exists()
+        with open(path, "a") as file:
+            if is_new:
+                file.write(packed({"timestamp": stamp(time.time()), "type": "session_meta", "payload": {
+                    "id": self.key(n), "cwd": "/made/up/Lamp", "originator": originator, "source": source, "thread_source": "user"}}))
+            for payload in payloads:
+                file.write(packed({"timestamp": stamp(time.time()), "type": "event_msg", "payload": payload}))
+
+
+SPEED_TOOL = r"""#!/bin/sh
+for n in "0.000 0.000" "52.267 0.000" "134.916 114.691" "217.808 101.932"; do
+  printf '\r\033[2K\rDownlink: %s Mbps, 0 RPM - Uplink: %s Mbps, 0 RPM' $n
+  sleep 0.45
+done
+printf '\r\033[2K==== SUMMARY ====\nUplink capacity: 159.431 Mbps\nDownlink capacity: 290.822 Mbps\nResponsiveness: Medium (86.9 milliseconds | 690 RPM)\nIdle Latency: 12.348 milliseconds | 4859 RPM\n'
+"""
+
+
+EYE = """#!/usr/bin/env python3
+import json, os, sys
+folder = os.path.dirname(os.path.abspath(__file__))
+def world(): return json.load(open(folder + "/eye.json"))
+if "--may" in sys.argv: print(json.dumps({"see": True, "touch": True})); sys.exit()
+for line in sys.stdin:
+    given = json.loads(line)
+    with open(folder + "/eye.log", "a") as log: log.write(line)
+    extra, now = {}, world()
+    if given["do"] == "look": extra = {"jpg": "AAAA", "w": 960, "h": 540, "tw": 96, "th": 54, "tiny": "AAAA", "app": "Mail", "title": "New Message", "displays": 1, "display": 1, "controls": ["Button \\"Send\\" 480,270"]}
+    if given["do"] == "under": extra = now["under"]
+    if given["do"] == "focus": extra = now["focus"]
+    if given["do"] == "click" and now.get("taken"): print(json.dumps({"event": "taken"})); print(json.dumps({"n": given["n"], "ok": False, "err": "taken"}), flush=True); continue
+    print(json.dumps({"n": given["n"], "ok": True, **extra}), flush=True)
+"""
+
+
+class FakeClaude:
+    """Answers the hub's requests to Anthropic from a list, and keeps what was asked."""
+
+    def __init__(self) -> None:
+        self.script: list = []
+        self.asked: list[dict] = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                fake.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                given = fake.script.pop(0)
+                code, body = given if isinstance(given, tuple) else (200, given)
+                if code == 200:
+                    is_tool = any(block["type"] == "tool_use" for block in body)
+                    raw = fake.stream(body, "tool_use" if is_tool else "end_turn")
+                else:
+                    raw = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "text/event-stream" if code == 200 else "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def stream(blocks: list[dict], reason: str) -> bytes:
+        events = [{"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "fake", "content": [], "stop_sequence": None,
+                                                        "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}}]
+        for place, block in enumerate(blocks):
+            is_tool = block["type"] == "tool_use"
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])} if is_tool else {"type": "text_delta", "text": block["text"]}
+            events += [{"type": "content_block_start", "index": place, "content_block": {**block, **({"input": {}} if is_tool else {"text": ""})}},
+                       {"type": "content_block_delta", "index": place, "delta": delta}, {"type": "content_block_stop", "index": place}]
+        events += [{"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": {"output_tokens": 1}}, {"type": "message_stop"}]
+        return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+
+    @staticmethod
+    def hand(tool: str, /, **given) -> dict:
+        return {"type": "tool_use", "id": f"toolu_{secrets.token_hex(4)}", "name": tool, "toolset_name": "computer", "input": given}
+
+    @staticmethod
+    def call(tool: str, /, **given) -> dict:
+        return {"type": "tool_use", "id": f"toolu_{secrets.token_hex(4)}", "name": tool, "input": {"then": "", **given}}
+
+    @staticmethod
+    def words(text: str) -> dict:
+        return {"type": "text", "text": text}
+
+
+class HubRun:
+    def __init__(self, home: Home, usb: Path) -> None:
+        with socket.socket() as one, socket.socket() as two:
+            one.bind(("127.0.0.1", 0))
+            two.bind(("127.0.0.1", 0))
+            self.http, self.link = one.getsockname()[1], two.getsockname()[1]
+        self.home, self.usb = home, usb
+        self.claude = FakeClaude()
+        self.lines: list[str] = []
+        tool = home.folder / "speed"
+        tool.write_text(SPEED_TOOL)
+        tool.chmod(0o755)
+        eye = home.folder / "eye"
+        eye.write_text(EYE)
+        eye.chmod(0o755)
+        self.start()
+
+    def start(self) -> None:
+        env = {**os.environ, "ANTHROPIC_BASE_URL": self.claude.url, "HOME": str(self.home.folder), "KEYBOX_DRY_RUN": "1", "KEYBOX_SPEED_TOOL": str(self.home.folder / "speed"), "KEYBOX_EYE_HELPER": str(self.home.folder / "eye"), "PYTHONUNBUFFERED": "1"}
+        self.proc = subprocess.Popen([sys.executable, str(HERE / "keybox_hub.py"), "--http-port", str(self.http), "--link-port", str(self.link), "--port", str(self.usb)],
+                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        threading.Thread(target=lambda out: [self.lines.append(line.rstrip()) for line in out], args=(self.proc.stdout,), daemon=True).start()
+        for _ in range(100):
+            time.sleep(0.1)
+            try:
+                socket.create_connection(("127.0.0.1", self.http), timeout=1).close()
+                return
+            except OSError:
+                if self.proc.poll() is not None:
+                    break
+        raise SystemExit("The hub did not start:\n" + "\n".join(self.lines))
+
+    def stop(self) -> None:
+        self.proc.terminate()
+        self.proc.wait(timeout=10)
+
+    def dry(self, start: int = 0) -> list[str]:
+        return [line[4:] for line in self.lines[start:] if line.startswith("dry ")]
+
+    def typed(self, start: int) -> str:
+        return "".join(base64.b64decode(line[5:]).decode() for line in self.dry(start) if line.startswith("text "))
+
+    def ask(self, path: str, body: dict | None = None, token: str = TOKEN) -> dict:
+        request = urllib.request.Request(f"http://127.0.0.1:{self.http}{path}", data=json.dumps(body).encode() if body else None,
+                                         headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return json.loads(answer.read())
+
+
+class UsbBadge:
+    """A pseudo terminal in place of the USB port. The name of its other end is a link, so it can be unplugged."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.master, slave = pty.openpty()
+        tty.setraw(slave, termios.TCSANOW)
+        path.unlink(missing_ok=True)
+        path.symlink_to(os.ttyname(slave))
+        self.slave = slave
+        self.got: list[dict] = []
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        rest = b""
+        while True:
+            try:
+                data = os.read(self.master, 4096)
+            except OSError:
+                return
+            if not data:
+                return
+            *lines, rest = (rest + data).split(b"\n")
+            for line in lines:
+                if line:
+                    message = json.loads(line)
+                    self.got.append(message)
+                    if message["cmd"] == "status":
+                        self.write(f'KBOUT {{"id":{message["id"]},"ok":true,"cmd":"status","fw":"2.0.0"}}')
+
+    def write(self, line: str) -> None:
+        os.write(self.master, line.encode() + b"\r\n")
+
+    def wait(self, kind: str, start: int = 0, timeout: float = 6.0) -> dict | None:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            found = [m["m"] for m in self.got[start:] if m["cmd"] == "hub" and m["m"]["t"] == kind]
+            if found:
+                return found[-1]
+            time.sleep(0.05)
+        return None
+
+    def unplug(self) -> None:
+        self.path.unlink()
+        os.close(self.slave)
+        os.close(self.master)
+
+
+def spoken(folder: Path, voice: str, text: str) -> bytes:
+    path = folder / "clip.wav"
+    subprocess.run(["/usr/bin/say", "-v", voice, "-o", str(path), "--data-format=LEI16@16000", text], check=True)
+    with wave.open(str(path)) as file:
+        data = file.readframes(file.getnframes())
+    path.unlink()
+
+    def mulaw(value: int) -> int:
+        sign = 0x80 if value < 0 else 0
+        value = min(32635, abs(value)) + 0x84
+        size = value.bit_length() - 8
+        return ~(sign | size << 4 | (value >> (size + 3)) & 0x0F) & 0xFF
+
+    return bytes(mulaw(value) for value in struct.unpack(f"<{len(data) // 2}h", data))
+
+
+def is_closed(badge: Badge, timeout: float = 3.0) -> bool:
+    try:
+        badge.sock.settimeout(timeout)
+        while badge.sock.recv(4096):
+            pass
+        return True
+    except TimeoutError:
+        return False
+    except OSError:
+        return True
+
+
+def until(what, timeout: float = 5.0):
+    end = time.monotonic() + timeout
+    while not (found := what()) and time.monotonic() < end:
+        time.sleep(0.05)
+    return found
+
+
+def names(message: dict) -> list[tuple[str, str]]:
+    return [(one["name"], one["st"]) for one in message["list"]]
+
+
+def test_link(run: HubRun) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(2)
+        nonce = os.urandom(8)
+        udp.sendto(b"KBHUB?" + nonce, ("127.0.0.1", run.link))
+        check("discovery answers with the same 8 bytes", udp.recv(64) == b"KBHUB!" + nonce)
+
+    stranger = Badge(run.link, token="wrong-token-0123456789")
+    try:
+        stranger.receive()
+        check("a wrong token cannot read the hello", False)
+    except InvalidTag:
+        check("a wrong token cannot read the hello", True)
+    stranger.send(t="hello", fw="2.0.0", lang="en")
+    check("a wrong token is refused", is_closed(stranger))
+
+    silent = [Badge(run.link) for _ in range(4)]
+    began = time.monotonic()
+    try:
+        Badge(run.link)
+        check("a fifth connection without a hello is refused", False)
+    except (OSError, ConnectionError):
+        check("a fifth connection without a hello is refused", True)
+    first = silent[0].receive()
+    check("before the badge's hello comes only the hub's hello", first["t"] == "hello" and silent[0].wait("agents", timeout=1) is None and not silent[0].kept)
+    check("connections without a hello end after 5 s", all(is_closed(one, 7) for one in silent) and 3 < time.monotonic() - began < 8)
+
+    badge = Badge(run.link)
+    greeting = badge.greet()
+    check("hello, agents and today come in this order", [m["t"] for m in greeting] == ["hello", "agents", "today"])
+    check("the hello has all its fields", set(greeting[0]) == {"t", "mac", "epoch", "tz", "type", "ai"} and greeting[0]["type"] is True)
+    frame = bytearray(badge.frame(b"J", b'{"t":"ping"}'))
+    frame[-1] ^= 1
+    badge.sock.sendall(frame)
+    check("a changed frame closes the connection", is_closed(badge))
+
+
+def test_agents(run: HubRun, home: Home) -> Badge:
+    badge = Badge(run.link)
+    listed = badge.greet()[1]
+    check("agents: order, names, and which count", names(listed) == [
+        ("Fix the lamp", "ask"), ("Paint the door", "work"), ("Lamp", "work"), ("Out of quota", "limit"), ("Workshop", "done"), ("Old one", "idle")], str(names(listed)))
+    check("agents: number at work", listed["work"] == 2)
+    check("agents: ids, app and time", all(len(a["id"]) == 8 and a["app"] in ("claude", "codex") and isinstance(a["at"], int) for a in listed["list"]))
+    time.sleep(1.5)
+    check("nothing old is announced", badge.wait("event", timeout=0.5) is None)
+
+    home.write(2, home.says("The door is **painted**.\n\n- two coats\n- it dries now"))
+    home.session(2, "idle")
+    event = badge.wait("event")
+    check("work to done", event and event["st"] == "done" and event["name"] == "Paint the door" and 89 <= event["secs"] <= 130 and event["text"].startswith("The door is painted."), str(event and event["secs"]))
+
+    badge.send(t="get", id=event["id"])
+    detail = badge.wait("agent")
+    check("details of one agent", detail and detail["ask"] == "Paint the door blue" and detail["text"] == "The door is painted.\n- two coats\n- it dries now" and detail["st"] == "done")
+    check("seen with that, so it is idle", badge.wait("agents", lambda m: ("Paint the door", "idle") in names(m)))
+
+    home.write(2, home.asks("And the window?"))
+    home.session(2, "busy")
+    check("back at work", badge.wait("agents", lambda m: ("Paint the door", "work") in names(m)))
+    home.write(2, home.uses("AskUserQuestion", "q1", questions=[{"question": "Which blue do you want?"}]))
+    event = badge.wait("event")
+    check("a question inside of a turn", event and event["st"] == "ask" and event["text"] == "Which blue do you want?")
+    home.write(2, {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "q1", "content": "Dark"}]}})
+    check("answered, so it works again", badge.wait("agents", lambda m: ("Paint the door", "work") in names(m)))
+    home.write(2, home.says("我用了深蓝色。要不要把门框也一起刷了？"))
+    home.session(2, "idle")
+    event = badge.wait("event")
+    check("a question at the end, in Chinese", event and event["st"] == "ask" and event["text"].endswith("？"))
+
+    home.session(2, "busy")
+    home.write(2, home.asks("Yes"))
+    badge.wait("agents", lambda m: ("Paint the door", "work") in names(m))
+    back = int(time.time()) + 3600
+    home.write(2, {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit", "quotaLimits": {"status": "rejected", "resetsAt": back},
+                   "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your limit"}]}})
+    home.session(2, "idle")
+    event = badge.wait("event")
+    listed = badge.wait("agents", lambda m: ("Paint the door", "limit") in names(m), timeout=1) or next((m for m in reversed(badge.kept) if m["t"] == "agents"), None)
+    check("out of quota, and when it is back", event and event["st"] == "limit" and any(a["st"] == "limit" and a["at"] == back for a in listed["list"]))
+
+    home.rollout(7, {"type": "task_complete", "started_at": int(time.time()) - 42, "completed_at": int(time.time()), "last_agent_message": "The lamp works."})
+    event = badge.wait("event")
+    check("Codex: work to done", event and event["st"] == "done" and event["secs"] == 42 and event["name"] == "Lamp")
+
+    for n in range(20, 28):
+        home.session(n, "busy", name=f'“第{n}个任务”"把整个房子的灯和门和窗户全部重新检查一遍然后写一份很长很长的报告给大家看' * 2)
+    listed = badge.wait("agents", lambda m: m["work"] == 8)
+    check("eight long Chinese names fit into 1100 bytes", listed and len(listed["list"]) == 8 and all(0 < len(a["name"].encode()) <= 60 and "\ufffd" not in a["name"] for a in listed["list"]))
+    for n in range(20, 28):
+        (home.sessions / f"{n}.json").unlink()
+    return badge
+
+
+def test_speech(run: HubRun, home: Home, badge: Badge) -> None:
+    clips = home.folder / "clips"
+    clips.mkdir()
+    for voice, text, expected, purpose in (("Tingting", "帮我把登录页面的按钮改成蓝色，然后跑一下测试。", ("按钮", "蓝色", "测试"), "type"),
+                                           ("Samantha", "Please add a retry to the upload function and run the tests again.", ("retry", "upload", "tests"), "note")):
+        audio = spoken(clips, voice, text)
+        start = len(run.lines)
+        badge.send(t="rec", on=True, to=purpose)
+        badge.speak(audio)
+        time.sleep(0.6)
+        badge.send(t="rec", on=False)
+        began = time.monotonic()
+        said = badge.wait("said", timeout=40)
+        took = time.monotonic() - began
+        ok = said and said["ok"] and all(word in said["text"] for word in expected) and said["how"] == ("typed" if purpose == "type" else "note")
+        check(f"speech to {purpose}", ok, f"{len(audio) / 16000:.1f} s of speech, {took:.1f} s to text: {said and said.get('text')}")
+        if purpose == "type":
+            time.sleep(0.2)
+            check("exactly that is typed (dry run)", said and run.typed(start) == said["text"])
+        else:
+            lines = (home.folder / "KeyBox Notes.md").read_text().splitlines()
+            check("the note is under its day", len(lines) == 3 and lines[0] == time.strftime("## %Y-%m-%d") and lines[2][:2] == "- " and lines[2][8:] == said["text"], lines[0])
+    badge.send(t="rec", on=True, to="type")
+    badge.speak(b"\xff\x7f" * 16000)
+    badge.send(t="rec", on=False)
+    said = badge.wait("said")
+    check("silence is not typed", said and said == {"t": "said", "ok": False, "err": "silence"})
+    badge.send(t="rec", on=True, to="type")
+    badge.speak(audio)
+    badge.send(t="rec", on=False, drop=True)
+    check("a dropped recording is forgotten", badge.wait("said", timeout=2) is None)
+    check("no sound file is left", until(lambda: not list(Path(tempfile.gettempdir()).glob("keybox-speech-*/*")), 20))
+
+
+def test_harmless() -> None:
+    ask = ["rm -rf x", "cat ~/.ssh/id_rsa", "cat ~/.s*/*", "grep -r key ~", "ls > a", "echo $(id)", "echo `id`", "open x.command", "open -a Terminal ~/a.sh",
+           "find . -delete", "ls & rm x", "curl x.com", "sort -o a b", "cat a\nrm b", "echo $GH_PAT", "ps eww", "ps -E", "jq -n env", "say -o a hi", "cat ~/Library/Key*/x",
+           "ls *(e:id:)", "git log --output=x", "osascript -e 'do shell script \"id\"'", "cat .env", "cat ~/{.s,x}sh", "open tel:123", "sudo ls", "ls | xargs rm",
+           "open --url=tel:1", "ls\\\nrm", "defaults write a b", "env", "cat ~/.config/keybox/anthropic.key", "", ";", "cat <(id)", "awk 'BEGIN{system(1)}'"]
+    run = ["ls -la ~/Downloads", "ps -axo rss,comm | sort -rn | head -5", "open -a Safari https://github.com", "df -h /", "osascript -e 'set volume output volume 30'",
+           "git status 2>/dev/null", "find ~/Desktop -name '*.png'", "sw_vers; uptime"]
+    wrong = [c for c in ask if is_harmless(c, False)] + [c for c in run if not is_harmless(c, False)]
+    check("which commands the badge asks about", not wrong and not is_harmless("open https://a.b", True), "; ".join(wrong))
+
+
+def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
+    claude, made = run.claude, home.folder / "made"
+    key = home.folder / ".config" / "keybox" / "anthropic.key"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("sk-ant-test\n")
+    hello = badge.wait("hello", lambda m: m.get("ai"), timeout=12)
+    check("a new key is offered to the badge", hello)
+    audio = spoken(home.folder / "clips", "Samantha", "Please make a new file for me.")
+
+    def speak(*script) -> None:
+        claude.script[:] = script
+        badge.send(t="rec", on=True, to="ask")
+        badge.speak(audio)
+        time.sleep(0.3)
+        badge.send(t="rec", on=False)
+
+    def said(how: str, timeout: float = 15) -> dict | None:
+        return badge.wait("said", lambda m: how in (m.get("how"), m.get("err")), timeout=timeout)
+
+    touch = claude.call("run_command", command=f"touch {made}", purpose="Makes a file")
+    began = time.monotonic()
+    speak([touch], [claude.words("The file is there.")])
+    heard = said("heard")
+    check("the assistant hears", heard and "new file" in heard["text"].lower(), f"{time.monotonic() - began:.1f} s: {heard and heard['text']}")
+    may = said("may")
+    check("a command that writes is asked about, in full", may and may["cmd"] == f"touch {made}" and not made.exists())
+    badge.send(t="may", n=may["n"] + 1, ok=True)
+    time.sleep(0.5)
+    check("an answer to another question does not count", not made.exists())
+    badge.send(t="may", n=may["n"], ok=True, shown=True)
+    done = said("done")
+    check("after OK it runs", done and done["text"] == "The file is there." and made.exists())
+    made.unlink()
+
+    speak([touch], [claude.words("Not done.")])
+    badge.send(t="may", n=said("may")["n"], ok=False, shown=True)
+    result = said("done") and claude.asked[-1]["messages"][-1]["content"][0]
+    check("after a no it does not run", result and result["is_error"] and not made.exists())
+    first, last = claude.asked[-2]["messages"], claude.asked[-1]["messages"]
+    check("the conversation only grows", last[:len(first)] == first and len(first) == 5)
+
+    speak([claude.call("show_secret", kind="login_code", name="git hub")])
+    asks = badge.wait("ask")
+    badge.send(t="ans", n=asks["n"], ok=True, err="", l=[[0, "OpenAI"], [4, "GitHub"]])
+    go = said("go")
+    check("a code is opened on the badge, not read", asks["a"] == "names" and asks["k"] == "totp" and go and (go["page"], go["p"]) == (30, 4))
+
+    speak([claude.call("run_command", command="sleep 47", purpose="Waits")])
+    said("step")
+    time.sleep(0.5)
+    badge.send(t="rec", on=False, drop=True)
+    gone = until(lambda: subprocess.run(["pgrep", "-f", "^sleep 47"], capture_output=True).returncode == 1, 4)
+    check("cancelling ends the command", gone and said("done", 1) is None)
+    speak([touch])
+    may = said("may")
+    badge.send(t="rec", on=False, drop=True)
+    badge.send(t="may", n=may["n"], ok=True, shown=True)
+    time.sleep(1)
+    check("a cancelled question cannot be answered", not made.exists())
+    def world(**given) -> None:
+        (home.folder / "eye.json").write_text(json.dumps({"under": {"role": "AXButton", "label": "Reply", "app": "Mail"}, "focus": {"app": "Mail", "role": "AXTextArea"}, **given}))
+
+    def did() -> list[dict]:
+        log = home.folder / "eye.log"
+        lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        log.unlink(missing_ok=True)
+        return lines
+
+    world()
+    speak([claude.hand("screenshot")], [claude.hand("left_click", coordinate=[480, 270]), claude.hand("type", text="Hello")], [claude.words("Written.")])
+    picture, spot = badge.wait("eye"), badge.wait("eye", lambda m: "d" not in m)
+    check("the badge gets the small picture, then where it clicks", picture and (picture["w"], picture["h"]) == (96, 54) and spot and (spot["x"], spot["y"]) == (48, 27))
+    done = said("done")
+    results = claude.asked[-1]["messages"][-1]["content"]
+    check("clicks and types, and gives Claude the new screen", done and [one["toolset_name"] for one in results] == ["computer"] * 2 and
+          results[-1]["content"][1]["type"] == "image" and [one["do"] for one in did() if one["do"] in ("click", "type", "end")] == ["click", "type", "end"])
+
+    world(under={"role": "AXScrollArea", "words": "Send", "app": "Chrome"})
+    speak([claude.hand("left_click", coordinate=[480, 270]), claude.hand("key", text="cmd+w")], [claude.words("Not sent.")])
+    may = said("may")
+    badge.send(t="may", n=may["n"], ok=False, shown=True)
+    done, results = said("done"), claude.asked[-1]["messages"][-1]["content"]
+    check("a button that sends is asked about, and nothing runs after a no", done and "Send" in may["text"] and all(one["is_error"] for one in results) and
+          not any(one["do"] in ("click", "key") for one in did()))
+    world(focus={"app": "Chrome", "role": "AXTextField", "secure": True})
+    speak([claude.hand("type", text="hunter2")], [claude.words("That is yours.")])
+    check("nothing is typed into a password field", said("done") and claude.asked[-1]["messages"][-1]["content"][0]["is_error"] and not any(one["do"] == "type" for one in did()))
+    world(under={"role": "AXButton", "label": "Allow", "app": "x", "guard": True})
+    speak([claude.hand("left_click", coordinate=[1, 1])], [claude.words("macOS asks you.")])
+    check("questions of macOS are left to the owner", said("done") and not any(one["do"] == "click" for one in did()))
+    world(focus={"app": "Terminal", "role": "AXTextArea"})
+    speak([claude.hand("type", text="ls\n")], [claude.words("Done.")])
+    may = said("may")
+    check("Return in a terminal is asked about, with the line", may and "ls" in may["cmd"])
+    badge.send(t="may", n=may["n"], ok=True, shown=True)
+    said("done")
+    world(taken=True)
+    speak([claude.hand("left_click", coordinate=[480, 270])])
+    done = said("done")
+    check("a move of the mouse stops it", done and "took over" in done["text"])
+    world()
+    speak([claude.words("Going on.")])
+    said("done")
+    told = claude.asked[-1]["messages"][-1]["content"]
+    check("and it knows that when it goes on", "took over" in json.dumps(claude.asked[-1]["messages"][-2]["content"]) and "Please make" in str(told))
+    speak((401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}))
+    check("a refused key is told", said("key"))
+    key.unlink()
+
+
+def test_keys(run: HubRun, badge: Badge) -> None:
+    start = len(run.lines)
+    badge.send(t="hid", l=["K 2 4", "K 0 0", "C 233", "M 0 3 0 0", "T aGk=", "K 2 4; rm", "Q", 7])
+    done = until(lambda: len(run.dry(start)) >= 4 and run.dry(start))
+    time.sleep(0.3)
+    kinds = [line.split()[0] for line in run.dry(start)]
+    check("keystrokes over Wi-Fi, in order, and only valid lines", done and kinds == ["key", "key", "media", "mouse"], str(kinds))
+    start = len(run.lines)
+    badge.send(t="hid", l=["C 233"] * 30)
+    time.sleep(0.5)
+    check("at most 24 lines of one message count", len(run.dry(start)) == 24)
+    badge.send(t="do", a="vol_up")
+    check("do", badge.wait("did") == {"t": "did", "a": "vol_up", "ok": True})
+    badge.send(t="do", a="open_the_door")
+    check("an unknown action is refused", badge.wait("did") == {"t": "did", "a": "open_the_door", "ok": False})
+    start = len(run.lines)
+    badge.send(t="hid", l=["K 0 4"])
+    until(lambda: run.dry(start))
+    badge.close()
+    check("a key that is down when the link breaks comes up", until(lambda: any(" up " in line for line in run.dry(start))))
+
+
+def test_tools(run: HubRun, badge: Badge) -> None:
+    badge.send(t="tool", a="speed")
+    live = badge.wait("speed", lambda m: m["st"] == "run" and m["up"])
+    check("a speed test shows live numbers", live and live["down"] > live["up"] > 0, str(live))
+    done = badge.wait("speed", lambda m: m["st"] == "done")
+    check("and its result", done and (done["down"], done["up"], done["ms"]) == (290.822, 159.431, 12), str(done))
+    badge.send(t="tool", a="speed")
+    badge.wait("speed", lambda m: m["st"] == "run" and m["down"])
+    badge.send(t="tool", a="stop")
+    badge.send(t="tool", a="speed")
+    check("stopped and started again at once", badge.wait("speed", lambda m: m["st"] == "run" and not m["down"]) and
+          badge.wait("speed", lambda m: m["st"] == "done"))
+    badge.send(t="tool", a="stats")
+    stats = badge.wait("stats")
+    check("how busy the Mac is", stats and 0 <= stats["cpu"] <= 100 and 0 < stats["mem"] <= 100 and stats["disk"] > 0 and stats["top"])
+    badge.send(t="tool", a="clip")
+    check("the clipboard answers", "ok" in (badge.wait("clip") or {}))
+    check("what is copied", keybox_tools.clip_message(" https://a.b ", False) == {"t": "clip", "ok": True, "text": "https://a.b"} and
+          [keybox_tools.clip_message(*given).get("err") for given in (("x", True), (" ", False), ("字" * 111, False))] == ["hidden", "empty", "long"])
+
+
+def test_reconnect(run: HubRun) -> None:
+    badges = []
+    for _ in range(4):
+        badges.append(Badge(run.link))
+        kinds = [m["t"] for m in badges[-1].greet()]
+    check("four quick connections, the last one is served", kinds == ["hello", "agents", "today"] and all(is_closed(one) for one in badges[:-1]))
+    badges[-1].send(t="do", a="mute")
+    check("the last one goes on", badges[-1].wait("did"))
+    check("no event is told twice", not any(m["t"] == "event" for one in badges for m in one.kept))
+    badges[-1].close()
+
+
+def test_usb(run: HubRun, usb: UsbBadge, path: Path) -> UsbBadge:
+    check("USB: greeted, and pinged", usb.wait("hello") and usb.wait("agents") and until(lambda: any(m["cmd"] == "bridge_ping" and m["id"] == -1 for m in usb.got)))
+    start = len(usb.got)
+    usb.write('I (123) app: log line')
+    usb.write('KBHUB {"t":"hello","fw":"2.0.0","lang":"zh"}')
+    check("USB: the badge's hello brings everything again", usb.wait("agents", start) and usb.wait("today", start))
+    check("USB: other commands still work", run.ask("/api/cmd", {"command": {"cmd": "status"}}).get("fw") == "2.0.0")
+    start, seen = len(run.lines), len(usb.got)
+    usb.write("KBHID K 0 4")
+    usb.write("KBHID K 0 0")
+    usb.write('KBHUB {"t":"rec","on":true,"to":"type"}')
+    for _ in range(30):
+        usb.write("KBMIC " + base64.b64encode(b"\xff" * 640).decode())
+    usb.write('KBHUB {"t":"rec","on":false}')
+    said = usb.wait("said", seen)
+    check("USB: keys and audio", said and said["err"] == "silence" and [line.split()[0] for line in run.dry(start)] == ["key", "key"])
+    status = run.ask("/status")
+    check("status for the command line", status["serial_connected"] and status["hub"]["usb_link"] and status["hub"]["can_type"])
+    usb.unplug()
+    check("USB: unplugged", until(lambda: not run.ask("/status")["serial_connected"]))
+    again = UsbBadge(path)
+    check("USB: plugged in again", again.wait("hello") and again.wait("agents"))
+    return again
+
+
+def test_command_line() -> None:
+    cli = [sys.executable, str(HERE / "keybox_cli.py")]
+    printed = subprocess.run([*cli, "hub-install", "--dry-run"], capture_output=True).stdout
+    check("the plist of hub-install is valid", subprocess.run(["plutil", "-lint", "-s", "-"], input=printed).returncode == 0 and b"uk.keybox.hub" in printed)
+    long = subprocess.run([*cli, "pass", "--name", "名" * 14], capture_output=True, text=True)
+    check("pass: too long a name is refused", long.returncode == 1 and "42 bytes, at most 40" in long.stderr)
+
+
+def main() -> None:
+    if "--vector" in sys.argv:
+        show_vector()
+        return
+    began = time.monotonic()
+    folder = Path(tempfile.mkdtemp(prefix="keybox-hub-test-"))
+    home = Home(folder)
+    now = time.time()
+    home.write(1, home.asks("Fix it"), home.says("There are two ways.\n\nWhich one do you want?\n1. A new bulb\n2. A new lamp"), at=now - 300)
+    home.session(1, "idle", name="Fix the lamp")
+    home.write(2, home.asks("Paint the door blue"), at=now - 90)
+    home.session(2, "busy", name="**Paint** the\ndoor", changed=now - 90)
+    home.write(3, home.asks("Hello"), home.says("All done."), at=now - 600)
+    home.session(3, "idle")
+    home.write(4, home.asks("Hello"), home.says("All done."), at=now - 7200)
+    home.session(4, "idle", name="Old one")
+    home.write(5, home.asks("Go on"), {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit", "quotaLimits": {"resetsAt": int(now) + 1800},
+                                       "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "Limit"}]}}, at=now - 60)
+    home.session(5, "idle", name="Out of quota")
+    home.session(10, "busy", name="Spare one", spare=True)
+    home.session(11, "busy", name="Dead one", pid=99999999)
+    home.session(12, "busy", name="Reused number", procStart="Mon Jan  1 10:07:23 2024")
+    home.session(13, "busy", name="Headless one", entrypoint="sdk-cli")
+    home.rollout(7, {"type": "task_started", "started_at": int(now) - 95}, {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "Build a lamp"}]}})
+    home.rollout(8, {"type": "task_started", "started_at": int(now) - 40}, originator="codex_exec", source="exec")
+    path = folder / "badge-port"
+    usb = UsbBadge(path)
+    run = HubRun(home, path)
+    try:
+        test_link(run)
+        badge = test_agents(run, home)
+        test_speech(run, home, badge)
+        test_harmless()
+        test_assistant(run, home, badge)
+        test_tools(run, badge)
+        test_keys(run, badge)
+        test_reconnect(run)
+        usb = test_usb(run, usb, path)
+        run.stop()
+        run.start()
+        badge = Badge(run.link)
+        badge.greet()
+        check("a new start of the hub tells nothing old", badge.wait("event", timeout=2.5) is None)
+        badge.close()
+        test_command_line()
+    finally:
+        run.stop()
+        shutil.rmtree(folder, ignore_errors=True)
+    wrong = [line for line in run.lines if "Error" in line or "Traceback" in line]
+    check("no errors in the hub's output", not wrong, "; ".join(wrong[:3]))
+    print(f"\n{'All checks passed' if not failed else f'{len(failed)} failed: ' + ', '.join(failed)} in {time.monotonic() - began:.0f} s")
+    raise SystemExit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

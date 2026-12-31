@@ -1,0 +1,122 @@
+// The same badge UI for a web page: JavaScript presses the buttons and copies the picture. Built by web.sh.
+#include <stdint.h>
+static int64_t s_epoch;
+#define EPOCH s_epoch
+#define SIM_WEB
+#include <emscripten.h>
+#include "sim.c"
+
+static uint8_t s_rgba[SCREEN_W * SCREEN_H * 4];
+static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_mic, s_busy_ms, s_asleep;
+
+int audio_kit_beep(int f, int d) { printf("  beep %d %d\n", f, d); s_busy_ms = d; return 1; }
+int audio_kit_chime(int k) { printf("  chime %d\n", k); s_busy_ms = 300; return 1; }
+int audio_kit_morse_start(const char *t, int w) { printf("  morse %d %s\n", w, t); return 1; }
+void audio_kit_morse_stop(void) { printf("  quiet\n"); }
+bool audio_kit_is_busy(void) { return s_busy_ms > 0; }
+int audio_kit_morse_progress(char *o, size_t n) { if (n) o[0] = 0; return 0; }
+void audio_kit_mic_open(void) { s_mic = 1; }
+void audio_kit_mic_close(void) { s_mic = 0; }
+bool audio_kit_mic_running(void) { return s_mic; }
+void audio_kit_mic_bands(int o[10]) {
+    static int v[10] = { 62, 81, 74, 55, 43, 48, 31, 22, 14, 8 };
+    static const int base[10] = { 62, 78, 74, 55, 43, 48, 31, 22, 14, 8 };
+    for (int i = 0; i < 10; i++) {
+        v[i] += (base[i] - v[i]) / 4 + (int)(esp_random() % 21) - 10;
+        o[i] = v[i] = v[i] < 2 ? 2 : (v[i] > 98 ? 98 : v[i]);
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE uint8_t *web_init(int lang, double epoch, int tz_min) {
+    s_epoch = (int64_t)epoch - s_us / 1000000;
+    s_lang_v = lang;
+    s_tz = tz_min;
+    s_link = 1;
+    lv_init();
+    lv_tick_set_cb(tick);
+    lv_display_t *d = lv_display_create(SCREEN_W, SCREEN_H);
+    static uint8_t buf[SCREEN_W * 40 * 2];
+    lv_display_set_buffers(d, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(d, flush);
+    ui_init_shell();
+    ui_boot_screen();
+    s_boot_ms = 1400;
+    return s_rgba;
+}
+
+// Radios, network answers and restarts take a moment here, as they do on the badge.
+static void world(int ms) {
+    if (s_busy_ms > 0) s_busy_ms -= ms;
+    if (s_last_request == KB_REQ_REBOOT || s_last_request == KB_REQ_BOOT_STOCK) { ui_boot_screen(); s_boot_ms = 1500; }
+    if (s_last_request == KB_REQ_DEEP_SLEEP) s_asleep = 1;
+    if (s_last_request == KB_REQ_TO_WIFI || s_last_request == KB_REQ_AP_WIZARD) s_link = 0;
+    if (s_last_request == KB_REQ_TO_BLE) { s_link = 0; s_joined = 0; }
+    if (s_last_request == KB_REQ_FORGET_BONDS) s_link = 0;
+    if (s_last_request) { s_last_request = 0; s_wait_ms = 2200; }
+    if (s_wait_ms > 0 && (s_wait_ms -= ms) <= 0) {
+        if (s_radio == KB_RADIO_BT) s_link = 1;
+        else if (!s_hot) s_joined = 1;
+    }
+    if (s_joined == 2 && s_wait_ms <= 0) s_wait_ms = 1500;
+    if (s_ai && s_talk_on == 3) s_talk_end = 0;      // the page answers with web_ask
+    if (!s_talk_end) s_talk_ms = 0;
+    else if ((s_talk_ms += ms) > 1300) {
+        s_talk_end = 0;
+        sim_said(s_talk_on == 2 ? "note" : "typed");
+        printf("  said %s %s\n", s_sim_said.how, s_sim_said.text);
+    }
+    if (s_job && (s_job_ms += ms) > 800) {
+        s_res = (net_result_t){ s_job, true, 200 };
+        s_res_seq++;
+        s_job = s_job_ms = 0;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE int web_step(int ms) {
+    if (ms > 200) ms = 200;
+    world(ms);
+    if (s_boot_ms > 0) {
+        s_us += ms * 1000;
+        lv_timer_handler();
+        if ((s_boot_ms -= ms) <= 0) { ui_boot_done(); ui_go_home(); }
+    } else run(ms);
+    lv_refr_now(NULL);
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        uint16_t v = s_asleep ? 0 : s_fb[i];
+        s_rgba[i * 4] = (uint8_t)((v >> 11) * 255 / 31);
+        s_rgba[i * 4 + 1] = (uint8_t)((v >> 5 & 63) * 255 / 63);
+        s_rgba[i * 4 + 2] = (uint8_t)((v & 31) * 255 / 31);
+        s_rgba[i * 4 + 3] = 255;
+    }
+    return g_ui.page;
+}
+
+EMSCRIPTEN_KEEPALIVE void web_key(int kind, int btn) {
+    if (s_asleep || kind == KB_ACT_EMERGENCY) { s_asleep = 0; s_last_request = KB_REQ_REBOOT; return; }
+    if (s_boot_ms <= 0) ui_handle_action(kind, btn);
+}
+EMSCRIPTEN_KEEPALIVE void web_open(int page, int param) {
+    ui_boot_done();
+    s_boot_ms = s_asleep = s_job = s_job_ms = s_scene = s_talk_end = 0;
+    g_ui.toast[0] = 0;
+    ui_go_home();
+    if (page == PG_HOME) g_ui.sel = param;
+    if (page > 1) ui_open_from_item(page, param);
+}
+EMSCRIPTEN_KEEPALIVE void web_alert(int state) {
+    web_open(PG_HOME, 0);
+    s_scene = state == AGENT_ASK ? 1 : state == AGENT_LIMIT ? 2 : 3;
+    sim_alert(state, 754);
+}
+EMSCRIPTEN_KEEPALIVE void web_lang(int lang) { ui_set_lang(lang); }
+EMSCRIPTEN_KEEPALIVE void web_radio(int wifi) {
+    s_radio = wifi ? KB_RADIO_WIFI : KB_RADIO_BT;
+    s_joined = wifi;
+    s_link = !wifi;
+    s_hot = s_wait_ms = 0;
+}
+EMSCRIPTEN_KEEPALIVE int web_lang_now(void) { return s_lang_v; }
+EMSCRIPTEN_KEEPALIVE void web_ai(int on) { s_ai = on; }
+EMSCRIPTEN_KEEPALIVE void web_ask(char *line) { sim_ask(line); }
+EMSCRIPTEN_KEEPALIVE void web_eye(int kind, int x, int y) { sim_eye(kind, x, y); }
+EMSCRIPTEN_KEEPALIVE int web_sel(void) { return g_ui.sel; }

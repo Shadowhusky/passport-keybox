@@ -1,0 +1,121 @@
+ai 1
+face 0
+shot a-home
+face 0
+hold 2
+wait 2400
+shot b-talk
+release 2
+wait 300
+shot c-hearing
+ask heard|关掉所有 Chrome 窗口，然后把声音调到 30%
+shot c-heard
+ask step|正在看哪些程序开着
+shot c-step
+eye 0 60 36
+wait 700
+shot c-eye
+eye 1 66 41
+wait 700
+shot c-eye-next
+eye -1 20 14
+wait 700
+ask step|打开“系统设置”里的“声音”，把输出换成客厅的音箱
+shot c-eye-click
+ask may|删除下载文件夹里的旧安装包|find ~/Downloads -name "*.dmg" -mtime +30 -exec mv {} ~/.Trash/ \;
+shot d-may
+tap 2
+say may needs half a second
+wait 500
+tap 2
+shot d-after-yes
+hold 2
+wait 900
+shot d-steer
+release 2
+ask heard|等等，先不要删，改成移到桌面
+ask step|好，改成移到桌面
+shot d-steered
+ask may|把“演示”文件夹整个移到废纸篓，再清空旧的缓存和日志文件，一共两步|cd ~/Projects/website-redesign && git checkout -b fix/login-button && npm run build -- --mode production && rsync -av --delete dist/ deploy@staging.example.com:/var/www/website/ && curl -fsS https://staging.example.com/api/health/ok
+shot d-may-long
+wait 600
+tap 0
+ask may|Move it|~W
+shot d-may-wide
+ask step|正在处理，已经 24 秒
+ask done|下载文件夹里有 6 个超过一个月的安装包，已经移到废纸篓，腾出 4.2 GB。
+shot e-answer
+hold 2
+wait 1500
+shot e-more
+release 2
+ask heard|现在哪个程序最占内存？
+ask done|Google Chrome 占 6.1 GB，开着 48 个标签页，其中最大的是一个地图页面。Xcode 占 3.2 GB，正在后台建立索引，几分钟后会降下来。Claude Code 一共 5 个会话，加起来 2.4 GB。其余的程序都不到 1 GB。内存总共 64 GB，现在用了 41 GB，还很宽裕，不用关任何东西。如果想省一点，先关掉那个地图页面，它一个就占 900 MB。Docker 现在没有运行。硬盘还剩 211 GB。
+shot e-long
+tap 1
+tap 1
+shot e-long-down
+tap 2
+face 1
+hold 2
+release 2
+wait 200
+release 2
+ask heard|How is my Mac doing?
+ask done|It is fine: 34% busy, 211 GB free.||59|0
+shot e-open
+tap 2
+wait 300
+shot e-opened
+state
+face 0
+hold 2
+wait 800
+release 2
+timer 330
+ask go|||37|0
+shot f-timer
+state
+timer 5400
+open 37 0
+shot f-timer-long
+face 0
+hold 2
+wait 800
+release 2
+ask key|
+shot g-key
+tap 2
+face 0
+hold 2
+wait 800
+release 2
+ask credit|
+shot g-credit
+tap 2
+face 0
+hold 2
+wait 800
+release 2
+ask net|
+shot g-net
+tap 2
+face 0
+hold 2
+wait 800
+release 2
+ask busy|
+shot g-busy
+hold 2
+wait 800
+shot g-again
+release 2
+ask failed|
+shot g-failed
+tap 2
+face 0
+hold 2
+wait 800
+release 2
+wait 81000
+shot g-timeout

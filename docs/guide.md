@@ -1,0 +1,196 @@
+# KeyBox guide
+
+Everything the badge and the `keybox` command do. For the short version, see the [README](../README.md). 中文：[guide.zh-CN.md](guide.zh-CN.md)
+
+> **Never run `idf.py flash` on this badge.** It writes over the original TRAE firmware. Use `keybox install`. It checks the badge first and leaves the original firmware alone.
+
+## Three buttons
+
+| Press | What it does |
+|---|---|
+| UP, DOWN | Flip through the home screen, move in a list. Hold them to jump five rows |
+| OK | Open, send, start |
+| Hold OK | On the home screen: speak, and let go when you are done. On other pages: back. It also cancels typing that has not started |
+| Hold OK for 5 seconds | Restart. Nothing is lost |
+
+Other hold actions are written at the bottom of each page.
+
+**Language:** Settings, first row. Or `keybox lang zh` and `keybox lang en` from the Mac.
+
+## Start here
+
+**Bluetooth:** open Bluetooth settings on the computer, choose **KeyBox** and allow it. The link icon at the top of the badge turns black.
+
+**Your Mac, for agents, speech and the day:** plug the badge in once, then keep the hub running.
+
+```bash
+keybox link-mac          # once, with the cable: pairs the badge with this Mac
+keybox hub               # leave it open
+keybox hub-install       # or this instead: starts it at every login. hub-uninstall undoes it
+```
+
+The hub works over the cable, and over Wi-Fi when both are on the same network. It types for the badge, so it needs Accessibility permission. Bluetooth does not.
+
+**Wi-Fi:** on the badge choose Wi-Fi, Set up by phone, and scan the code. Or from the Mac: `keybox wifi "My Wi-Fi" --apply`. Only 2.4 GHz networks work.
+
+Wi-Fi and Bluetooth take turns, because the chip does not have the memory for both. Turning one on pauses the other.
+
+## What is on the badge
+
+### Home screen
+
+UP and DOWN flip through three faces, then the menu.
+
+- **Agents**: every Claude Code and Codex session on your Mac, which ones work, for how long, and which ones wait. OK opens the list, OK again shows what you asked and the last words of the answer. When an agent asks something, or a job of a minute or more is done, the badge chimes and shows it. Settings, Agent alerts limits this to questions or turns it off.
+- **Today**: the time, your next events, and when rain starts. Five minutes before an event the badge tells you. Both parts are off until you turn them on: `keybox hub-set --calendar on` and `keybox hub-set --city London`.
+- **Pass**: your name, one line and a QR code. Fill it in on the web page, or with `keybox pass --name "Sam Lee" --line "Makes things" --link https://example.com`.
+- **Voice assistant**: hold OK on the home screen, say what you want in Chinese or English, let go. Claude does it: "open GitHub and start a five minute timer", "which app uses the most memory", "show me the code for GitHub", "turn on the desk lamp", "what are my agents doing", "type: see you at three", "note: send the contract by Friday". Hold OK on the answer to go on. Up or Down stops it.
+  - Turn it on with `keybox hub-set --ai-key`, which asks for an [Anthropic API key](https://platform.claude.com) and keeps it in `~/.config/keybox/anthropic.key`. `--ai-key off` removes it. It uses Claude Haiku 5.5.
+  - **It sees the screen and works on it**: "what does this error mean", "fill in this form with my name and order it", "show me where I move the Dock", "look it up on Wikipedia and write one sentence about it in a new document". It takes a picture of the screen when the request needs one, then clicks, types and scrolls. A red frame and a line at the bottom of the Mac's screen say what it is doing, and the badge shows the screen in miniature with a red cross where it clicks.
+    - You come first: move the mouse, click, press Esc twice, or press UP or DOWN on the badge, and it stops. Hold OK and speak to correct it ("no, the other one") or to let it go on.
+    - It asks on the badge before it presses anything that sends, deletes, buys, publishes or allows something, and before Return in a terminal or a chat. That check goes by the words on the button, so a button with only a picture can slip through: watch it when it matters.
+    - It never types into password fields, never answers macOS's own permission questions, and password managers are left out of the pictures.
+    - macOS asks once whether the program that runs the hub (your terminal) may record the screen: switch it on, choose Later when macOS wants to quit it, and ask the assistant again. `keybox hub-status` shows whether it is allowed.
+    - Everything else that is visible on the screen is in the picture that goes to Anthropic. Close what they should not see.
+  - Say "think hard" or "用强模型" in a request to have Claude Sonnet do that one. It makes fewer detours and costs 10 to 20 times as much. `keybox hub-set --ai-model strong` uses it always, `fast` goes back. With the fast model, a job on the screen costs about one US cent or less.
+  - Commands that only look at something or open something run at once. For everything else the badge shows the whole command and waits: OK runs it, Up or Down does not, and after a minute the answer is no.
+  - Your Mac turns the speech into text by itself (macOS 26). The text, the results of commands, the names it had to look up and its pictures of the screen go to Anthropic. The badge's login codes and passwords, and the recordings, do not.
+- **Speech to text**: Tools, Speak to type or Speak a note. Without an API key, holding OK on the home screen does the same: the words are typed where the cursor is, in Chinese, English or both, and on the Today face they go into `~/KeyBox Notes.md`. Without Accessibility permission they go to the clipboard. The Mac writes them down by itself with `whisper-cpp`; nothing goes to a cloud service and the recording is deleted right after. It needs `brew install whisper-cpp` and `ggml-large-v3-turbo-q5_0.bin` or `ggml-base.bin` in `~/.cache/whisper.cpp`.
+
+### Keys
+
+- **2FA codes**: 20 accounts, SHA-1 or SHA-256, 6 to 8 digits. Press OK, click the box on the computer, and the badge types the code after 3 seconds. Press OK again to cancel. Hold UP to add Enter.
+- **Passwords**: 16 logins. It types the user name, Tab, the password and, if you want, Enter. Hold UP shows or hides the password.
+- **Shortcuts**: 24 places, 12 filled in. A key combination (`cmd+shift+4`), a media key (`c:mute`) or a line of text (`text:Hello`).
+- **HTTP keys**: 8 buttons that call a web address, for Home Assistant, webhooks and similar.
+- **Wake a PC**: 4 computers, by Wake-on-LAN.
+- **Generator**: password, hex key, UUID, dice and coin. Nothing is stored. Hold UP types the result.
+
+### Remote
+
+- **Media**: volume, play, next, previous, mute.
+- **Slides**: next, previous, black screen, and a pointer mode that moves the mouse.
+- **Mouse**: up and down, left and right, or scroll. Hold UP changes the mode, hold DOWN is a right click.
+- **Mac buttons**: play, volume, lock, Mission Control and more, through the hub.
+
+### Wi-Fi and Bluetooth
+
+- **Nearby networks**, **channel meter** (which channel is busiest, and which one to give your router) and **set clock**.
+- **Web page**: starts by itself when the badge is on Wi-Fi. Open the address shown on the badge and enter the PIN. It has the remote buttons and forms for the pass and everything above.
+- **Device finder**: open Bluetooth, choose a device, and walk around. More bars means closer. OK turns on a sound that speeds up as you get near.
+
+### Tools
+
+- **Speed test**: download, upload and response time of the Mac's internet connection, with Apple's own test. The hub runs it. It takes 10 seconds and uses several hundred MB on a fast line, so it starts only when you press OK.
+- **Share Wi-Fi**: the saved network as a code that phones join with. The code contains the password, so show it only to people you would tell it to.
+- **Copied text as code**: whatever you copied on the Mac, up to 330 bytes, for a phone to scan. Text that a password manager marked as secret is not shown.
+- **Mac status**: processor, memory, free disk space and the three busiest apps. Percentages are of the whole Mac.
+
+Also: stopwatch and countdown (the alarm rings on any page), torch, scoreboard, dice and coin, sound spectrum (nothing is recorded), synth, Morse code, Snake and Sky Runner.
+
+### Settings
+
+Language, brightness, volume, agent alerts, dim after, time zone, clock, how keys are sent (automatic, Bluetooth or USB), restart, deep sleep, and back to the original firmware. The screen never dims unless you ask for it.
+
+## The `keybox` command
+
+```bash
+keybox status
+keybox lang zh
+keybox totp-import                                 # 2FA accounts from a QR code you copied, or: totp-import picture.png
+keybox totp-add GitHub SECRET --digits 6 --period 30
+keybox vault-add GitHub my_name                    # asks for the password without showing it
+keybox macro-add "Screenshot" "cmd+shift+4"
+keybox http-set 0 "Desk lamp" GET http://192.168.1.20/on
+keybox http-set 1 "Scene" POST http://192.168.1.50:8123/api/webhook/x --header "Authorization: Bearer TOKEN" --body "{}"
+keybox wol-set 0 "Gaming PC" AA:BB:CC:DD:EE:FF
+keybox config brightness 90 volume 60 btname MyBadge
+keybox backup -o ~/Desktop/keybox.json             # plain text, contains your secrets
+keybox restore ~/Desktop/keybox.json
+keybox pair-reset                                  # forgets paired computers
+keybox snap -o screen.png                          # picture of the screen
+keybox hub-status                                  # what is connected, allowed and turned on
+```
+
+`totp-import` reads the export code of Google Authenticator (Transfer accounts, Export) and the setup code any website shows. It runs on the Mac only, skips accounts the badge already has, and never prints a key.
+
+`totp-del`, `vault-del`, `macro-del`, `http-del` and `wol-del` take the place number, counting from 0.
+
+A backup restores into the same places. Files made with version 1.0 also work; their items go into free places.
+
+## What it protects, and what it does not
+
+- Passwords, 2FA secrets, HTTP keys and the Wi-Fi password are stored encrypted (AES-256-GCM), each tied to its place.
+- The key for that encryption is on the same flash chip, because the chip's own flash encryption is not switched on. Somebody who holds the badge can press its buttons, and with the right tools can read the whole flash. **Treat the badge like a house key.** Keep a backup, and do not make it your only second factor.
+- The hub and the badge talk over Wi-Fi with AES-256-GCM, using the key from `keybox link-mac`. See [link-protocol.md](link-protocol.md).
+- The hub reads the session files of Claude Code and Codex on your Mac. It sends the badge a name, a time, your last request and the last words. With a city set, it asks Open-Meteo for the weather.
+- The web page uses plain HTTP inside your network, behind a PIN that changes on every start. Use it on networks you trust.
+- The setup hotspot gets a new password and a new PIN each time.
+- The badge has no infrared, no sub-GHz radio and cannot read or copy door cards. The NFC tag in the case (NTAG213) is not connected to the chip. A phone app can write a web link or a contact onto it.
+
+## Two firmwares on one badge
+
+The original TRAE firmware and all of its data stay where they were. KeyBox lives in the part of the flash that was empty.
+
+| Address | Content | Written by KeyBox |
+|---|---|---|
+| `0x8000` | Partition table: every original row, plus three new ones | on install |
+| `0x9000` to `0x4FA000` | Original settings, firmware, card identity, pictures, sounds | never |
+| `0x4FA000` | `otadata`: which firmware starts | on switching |
+| `0x4FC000` | `keyvault`: your keys and settings | yes |
+| `0x510000` | `ota_0`: KeyBox, at most 3008 KB | on install |
+
+| Switch | How |
+|---|---|
+| To the original | On the badge: Settings, Original firmware. Or `keybox stock --yes` |
+| Back to KeyBox | `keybox toolbox` with the badge plugged in |
+| KeyBox off the badge | `keybox uninstall`. Your keys stay on the badge for a later install, `keybox uninstall --clear` erases them too |
+
+The first `keybox install` copies the whole 8 MB flash to `~/KeyBox Backup/original-….bin`. Keep that file and do not share it: it holds your badge's own identity. If everything else fails, `esptool write-flash 0x0 FILE` puts the badge back as it was that day.
+
+## Hardware
+
+ESP32-C3 with 8 MB flash and no PSRAM, ST7789P3 screen (240 x 320, corners rounded by 30 px), three buttons on one ADC pin, ES8311 sound with microphone and speaker, CW2017 battery gauge, 500 mAh battery. The USB port is a fixed serial and JTAG device, so the badge cannot act as a USB keyboard by itself. That is why USB typing goes through `keybox hub`.
+
+## Building
+
+Run `./setup.sh` once. The firmware also needs Docker, which fetches `espressif/idf:v5.5.3` by itself.
+
+```bash
+./tools/build_keybox.sh       # unit tests, then the firmware into dist
+./tools/deploy_keybox.sh      # installs that build
+```
+
+| Folder | Content |
+|---|---|
+| `main/core` | Button timing, key codes, 2FA maths, record formats. Plain C, tested on the Mac |
+| `main/services` | Storage, Bluetooth, Wi-Fi, sound, web server, USB protocol |
+| `main/ui` | Menus and pages. `T("English", "中文")` holds both languages side by side |
+| `main/web` | The badge's web page |
+| `tools/mac` | `keybox`, the hub and its Swift helpers |
+| `tools/sim` | Draws the real UI on the Mac. `web.sh` builds it for a web page |
+| `tools/readme` | Films the simulator for the pictures in the README |
+| `docs/explainer` | The feature guide with a working badge. Serve the folder to view it: `python3 -m http.server` |
+
+After adding Chinese text or an icon, run `python tools/gen_fonts.py`. It puts exactly the characters in use into the fonts. Names you type yourself use a 16 px font with 6,900 common characters.
+
+### Checks
+
+```bash
+python3 tools/sim/run.py                          # every page, both languages: missing glyphs, overlaps, text off the screen
+python3 tools/sim/run.py tools/sim/flows.txt      # button sequences
+python3 tools/sim/run.py tools/sim/stress.txt     # long names, empty lists, error messages
+python3 tests/run_hid_sim.py                      # typing engine
+.venv/bin/python tools/mac/test_hub.py            # the hub, with a pretend badge
+.venv/bin/python tests/test_install.py            # the installer, with a pretend flash chip
+```
+
+With the badge plugged in, one at a time, and with your own hub stopped. Nothing is typed on the Mac:
+
+```bash
+.venv/bin/python tools/device_check.py    # keys, radios, web page, under two minutes
+.venv/bin/python tools/link_check.py      # the hub over Wi-Fi
+.venv/bin/python tools/usb_check.py       # the hub over the cable
+```
+
+The simulator writes pictures to `build-host/sim/en` and `build-host/sim/zh`.

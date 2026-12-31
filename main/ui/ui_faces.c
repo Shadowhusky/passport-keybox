@@ -1,0 +1,881 @@
+// The four home faces, and the pages behind them: agent detail, talking, alerts, the pass.
+#include "ui_core.h"
+#include "ui_live_api.h"
+#include "art/menu_icons.h"
+#include "kb_input.h"
+#include "mac_link.h"
+#include "store.h"
+#include "audio_kit.h"
+#include "radio_mgr.h"
+#include "bsp_battery.h"
+#include "esp_timer.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#define ALERT_MS    30000u
+#define QUIET_MS    45000u           // the hub says something every 10 s while the assistant works
+#define LONG_TURN_S 60u              // shorter turns finish without an interruption
+#define SOON_S      300              // a calendar event is announced this long before it starts
+
+static uint32_t clock_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000LL); }
+static uint32_t s_face_ms, s_home_ms;     // since when this face is shown; when home was last drawn
+static bool clock_ok(void) { return time(NULL) >= (time_t)1700000000; }
+
+static void hhmm(uint32_t epoch, char out[8]) {
+    time_t local = (time_t)epoch + store_tz_min() * 60;
+    struct tm tm;
+    gmtime_r(&local, &tm);
+    snprintf(out, 8, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+static void clock_text(char out[8]) {
+    if (clock_ok()) hhmm((uint32_t)time(NULL), out);
+    else snprintf(out, 8, "--:--");
+}
+
+static void span(uint32_t secs, char *out, size_t cap) {
+    if (secs < 60) snprintf(out, cap, T("%u s", "%u 秒"), (unsigned)secs);
+    else if (secs < 3600) snprintf(out, cap, T("%u min", "%u 分钟"), (unsigned)(secs / 60));
+    else if (secs < 86400) snprintf(out, cap, T("%u h", "%u 小时"), (unsigned)(secs / 3600));
+    else snprintf(out, cap, T("%u d", "%u 天"), (unsigned)(secs / 86400));
+}
+
+void agent_state_text(const link_agent_t *a, char *out, size_t cap) {
+    uint32_t now = (uint32_t)time(NULL);
+    uint32_t age = now > a->at ? now - a->at : 0;
+    char t[8];
+    switch (a->state) {
+    case AGENT_ASK:   snprintf(out, cap, "%s", T("asks you", "在等你")); break;
+    case AGENT_LIMIT: hhmm(a->at, t); snprintf(out, cap, T("back %s", "%s 恢复"), t); break;
+    case AGENT_DONE:  if (age < 60) { snprintf(out, cap, "%s", T("done", "刚做完")); break; } /* fall through */
+    case AGENT_IDLE: {
+        char s[20];
+        span(age, s, sizeof(s));
+        snprintf(out, cap, T("%s ago", "%s前"), s);
+        break;
+    }
+    default:          span(age, out, cap); break;
+    }
+}
+
+// For lists, where a mark or the order already says what the time counts.
+void agent_time_text(const link_agent_t *a, char *out, size_t cap) {
+    uint32_t now = (uint32_t)time(NULL);
+    if (a->state == AGENT_ASK || a->state == AGENT_LIMIT) agent_state_text(a, out, cap);
+    else span(now > a->at ? now - a->at : 0, out, cap);
+}
+
+// ---------- home ----------
+
+enum { ROWS_Y = 206, ROW_STEP = 27, DESK = 101 };     // DESK: the canvas row on which the pictures stand
+
+static void pager(int active, const char *hint) {
+    ui_text(hint, 26, 285, 188, AL_CENTER, C_MUTED, F_XS);
+    for (int i = 0; i < 4; i++) ui_rect(76 + i * 24, 306, 16, 4, i == active ? C_TEXT : C_PANEL2, 0);
+    ui_floor(284);
+}
+
+static void face_row(int i, const char *left, const char *right, uint32_t col) {
+    int y = ROWS_Y + i * ROW_STEP, rw = right[0] ? ui_text_width(right, F_S) : 0;
+    if (ui_text_width(left, F_S) <= 204 && ui_text_width(left, F_S) > 194 - rw) rw = 0;    // the name matters more
+    ui_text(left, 18, y, 204 - (rw ? rw + 10 : 0), AL_LEFT, C_TEXT, F_S);
+    if (rw) ui_text(right, 222 - rw, y, rw, AL_LEFT, col, F_S);
+}
+
+// How much was typed on the husky's screen: faster when the agents write more.
+static uint32_t typed(const link_agent_t *a, int n, uint32_t now) {
+    static uint32_t last, sum;
+    uint32_t gone = now - last, busy = 0;
+    for (int i = 0; i < n; i++) if (a[i].state == AGENT_WORK && a[i].busy > busy) busy = a[i].busy;
+    last = now;
+    if (gone < 1000u) sum += gone * (3u + busy);
+    return sum / 250u;
+}
+
+static int wait_left(uint32_t until) {               // a quota comes back within 5 hours
+    uint32_t now = (uint32_t)time(NULL), left = until > now ? until - now : 0;
+    return left > 18000u ? 1000 : (int)(left / 18u);
+}
+
+static void agent_mark(int state, int x, int y) {
+    if (state == AGENT_IDLE) { ui_rect(x + 2, y + 2, 4, 4, C_MUTED, 0); return; }
+    ui_rect(x, y, 8, 8, state == AGENT_ASK || state == AGENT_LIMIT ? C_HOT : C_TEXT, 0);
+    if (state == AGENT_DONE || state == AGENT_LIMIT) ui_rect(x + 2, y + 2, 4, 4, C_BG, 0);
+}
+
+static void agent_rows(const link_agent_t *a, int n) {
+    char right[3][32];
+    int wide = 0;
+    if (n > 3) n = 3;
+    for (int i = 0; i < n; i++) {
+        agent_time_text(&a[i], right[i], sizeof(right[i]));
+        int w = ui_text_width(right[i], F_S);
+        if (w > wide) wide = w;
+    }
+    for (int i = 0; i < n; i++) {
+        int y = ROWS_Y + 2 + i * ROW_STEP;
+        bool live = a[i].state == AGENT_ASK || a[i].state == AGENT_WORK;
+        agent_mark(a[i].state, 18, y + 5);
+        ui_text(a[i].name, 34, y, 188 - wide - 10, AL_LEFT, live ? C_TEXT : C_MUTED, F_S);
+        ui_text(right[i], 222 - wide, y, wide, AL_RIGHT, a[i].state == AGENT_ASK ? C_HOT : C_MUTED, F_S);
+    }
+}
+
+static void face_agents(uint32_t now) {
+    link_agent_t a[LINK_MAX_AGENTS];
+    int c[AGENT_STATES], n = link_agents(a, c);
+    char clock[8], head[32];
+    clock_text(clock);
+    ui_text(clock, 174, 14, 44, AL_RIGHT, C_MUTED, F_S);
+    ui_fx(40, 284);
+    if (link_kind() == LINK_NONE) {
+        ui_head(ui_caps(BIG("No Mac", "没连上 Mac")), 18, 24, 142, C_TEXT);
+        fx_dog(SP_OFFLINE, now, DESK, 0);
+        ui_text_wrap(link_paired() ? T("Run keybox hub on the Mac, on the same Wi-Fi or by cable.", "在 Mac 上运行 keybox hub，用同一个 Wi-Fi 或数据线。")
+                                   : T("See your coding agents here. Press OK to set it up.", "在这里看你的编程 Agent。按确定键开始设置。"),
+                     18, ROWS_Y + 2, 204, 3, AL_LEFT, C_TEXT, F_M);
+        pager(0, T("OK: how to set up", "确定键：怎么设置"));
+        return;
+    }
+    int art = SP_IDLE, value = 0;
+    uint32_t col = C_TEXT;
+    if (c[AGENT_ASK]) {
+        snprintf(head, sizeof(head), BIG("%d ask you", "%d 个在等你"), c[AGENT_ASK]);
+        if (c[AGENT_ASK] == 1) snprintf(head, sizeof(head), "%s", BIG("Needs you", "1 个在等你"));
+        art = SP_NEEDS;
+        col = C_HOT;
+    } else if (c[AGENT_WORK]) {
+        snprintf(head, sizeof(head), BIG("%d working", "%d 个在干活"), c[AGENT_WORK]);
+        art = SP_WORK;
+        value = (int)(typed(a, n, now) % 48000u);
+    } else if (c[AGENT_LIMIT]) {
+        snprintf(head, sizeof(head), "%s", BIG("No quota", "额度用完"));
+        art = SP_LIMIT;
+        for (int i = n - 1; i >= 0; i--) if (a[i].state == AGENT_LIMIT) value = wait_left(a[i].at);
+    } else if (c[AGENT_DONE]) {
+        snprintf(head, sizeof(head), "%s", BIG("All done", "都做完了"));
+        art = SP_DONE;
+    } else {
+        snprintf(head, sizeof(head), "%s", BIG("All quiet", "都闲着"));
+    }
+    if (now - s_face_ms < 500u) ui_head(ui_caps(head), 18, 24, 154, col);
+    else {                                           // later news replaces it without being typed again
+        int f = ui_head_font(ui_caps(head), 154);
+        ui_text(ui_caps(head), 18, 24 - ui_font(f)->line_height / 2, 154, AL_LEFT, col, f);
+    }
+    fx_dog(art, now, DESK, value);
+    agent_rows(a, n);
+    if (!n) ui_text_wrap(T("No agent runs now. Start Claude Code or Codex and it shows up here.", "现在没有 Agent 在运行。启动 Claude Code 或 Codex 后会显示在这里。"),
+                         18, ROWS_Y + 2, 204, 3, AL_LEFT, C_TEXT, F_M);
+    pager(0, link_can_ask() ? T("Hold OK and say what to do", "按住确定键，说要做什么") : T("Hold OK and speak to type", "按住确定键说话，直接打字"));
+}
+
+const char *weather_word(int code) {
+    if (code == 0) return T("Clear", "晴");
+    if (code <= 3) return T("Cloudy", "多云");
+    if (code <= 48) return T("Fog", "雾");
+    if (code <= 67 || (code >= 80 && code <= 82)) return T("Rain", "雨");
+    if (code <= 86) return T("Snow", "雪");
+    return T("Storm", "雷雨");
+}
+
+static void event_when(const link_event_t *e, char *out, size_t cap) {
+    uint32_t now = (uint32_t)time(NULL);
+    if (e->at > now) { char s[20]; span(e->at - now + 59, s, sizeof(s)); snprintf(out, cap, T("%s", "%s后"), s); }
+    else { char t[8]; hhmm(e->end, t); snprintf(out, cap, T("until %s", "到 %s"), t); }
+}
+
+// The world as the sun lights it now. It spins until the owner's city is in front, then sways a little.
+static void world(const link_today_t *d, bool linked, uint32_t now) {
+    bool placed = linked && d->placed;
+    int home = placed ? d->lon : store_tz_min() / 4;
+    uint32_t age = now - s_face_ms;
+    int left = age < 1400u ? (int)(1400u - age) : 0;
+    int lon = home + left * left / 6500 + (left ? 0 : 14 * fx_sin((int)((age - 1400u) / 6u)) / 4096);
+    fx_globe(60, 63, 35, (lon % 360 + 540) % 360 - 180, clock_ok() ? (uint32_t)time(NULL) : 0, placed, placed ? d->lat : 0, home, now);
+    if (!linked || !d->weather || d->code <= 48) return;
+    fx_rain(4, 36, 112, 52, now, d->code >= 71 && d->code <= 86 && !(d->code >= 80 && d->code <= 82));
+}
+
+static void face_today(uint32_t now) {
+    static link_today_t d;
+    static const char *const EN_DAY[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    static const char *const EN_MON[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    static const char *const ZH_DAY[] = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+    char big[8], left[80], right[32];
+    int row = 0;
+    clock_text(big);
+    ui_text(big, 40, 4, 160, AL_CENTER, C_TEXT, F_2XL);
+    bool linked = link_today(&d);
+    ui_fx(50, 202);
+    world(&d, linked, now);
+    if (clock_ok()) {
+        time_t local = time(NULL) + store_tz_min() * 60;
+        struct tm tm;
+        gmtime_r(&local, &tm);
+        ui_text(T(EN_DAY[tm.tm_wday], ZH_DAY[tm.tm_wday]), 18, 56, 44, AL_LEFT, C_TEXT, F_S);
+        if (ui_lang()) snprintf(right, sizeof(right), "%d/%d", tm.tm_mon + 1, tm.tm_mday);
+        else snprintf(right, sizeof(right), "%d %s", tm.tm_mday, EN_MON[tm.tm_mon]);
+        ui_text(right, 172, 56, 50, AL_RIGHT, C_TEXT, F_S);
+    }
+    if (linked && d.weather) {
+        snprintf(right, sizeof(right), "%d°", d.temp);
+        ui_text(right, 18, 180, 44, AL_LEFT, C_TEXT, F_S);
+        ui_text(weather_word(d.code), 172, 180, 50, AL_RIGHT, C_TEXT, F_S);
+    }
+    if (!linked) face_row(row++, T("Calendar needs the Mac", "连上 Mac 后显示日程"), "", C_TEXT);
+    else if (d.denied) face_row(row++, T("Mac blocks the calendar", "Mac 没有开放日历"), "", C_TEXT);
+    else if (!d.calendar) face_row(row++, T("Calendar is off", "日历还没打开"), "", C_TEXT);
+    else if (!d.count) face_row(row++, T("Nothing planned", "没有安排了"), "", C_TEXT);
+    for (int i = 0; linked && i < d.count && row < 2; i++) {
+        char t[8];
+        hhmm(d.event[i].at, t);
+        snprintf(left, sizeof(left), "%s %s", t, d.event[i].name);
+        event_when(&d.event[i], right, sizeof(right));
+        uint32_t t0 = (uint32_t)time(NULL);
+        face_row(row++, left, right, d.event[i].at > t0 && d.event[i].at - t0 <= SOON_S ? C_HOT : C_MUTED);
+    }
+    if (linked && d.weather && d.rain && row < 3) {
+        char t[8];
+        hhmm(d.rain, t);
+        snprintf(left, sizeof(left), T("Rain at %s", "%s 下雨"), t);
+        face_row(row++, left, "", C_TEXT);
+    }
+    int soc = bsp_battery_soc();
+    if (row < 3 && soc >= 0) {
+        snprintf(right, sizeof(right), "%d%%", soc);
+        face_row(row++, T("Battery", "电量"), right, soc <= 15 ? C_HOT : C_MUTED);
+    }
+    pager(1, link_can_ask() ? T("Hold OK and say what to do", "按住确定键，说要做什么") : T("Hold OK and speak a note", "按住确定键，说一条笔记"));
+}
+
+static bool face_pass(uint32_t now) {
+    static char name[44], line[64], link[204];
+    store_pass(name, sizeof(name), line, sizeof(line), link, sizeof(link));
+    bool set = name[0] != 0;
+    ui_head(set ? name : ui_caps(BIG("Your name", "你的名字")), 18, 26, 204, set ? C_TEXT : C_MUTED);
+    ui_text_wrap(set ? line : T("A pass to wear or show", "可以戴，也可以给人扫"), 18, 52, 204, 2, AL_LEFT, set ? C_TEXT : C_MUTED, F_S);
+    ui_fx(96, 280);
+    fx_sprite(SP_HUSKY, now, 139);
+    bool qr = set && link[0];
+    if (qr) { fx_box(60, 90, 60, 50, FX_NONE); ui_qr_plate(132, 188, 84); }
+    pager(2, set ? (link[0] ? T("OK: big code to scan", "确定键：放大二维码") : T("OK: how to change it", "确定键：怎么修改")) : T("OK: how to fill it in", "确定键：怎么填写"));
+    if (qr && !g_ui.toast[0]) ui_qr_show(link, 132, 188, 84);
+    return qr;
+}
+
+// A new picture turns in quickly, then rocks so that its thickness shows.
+static void spin(const uint32_t *rows, int w, int h, int cx, int cy, int scale, uint32_t age) {
+    int left = age < 700u ? (int)(700u - age) : 0;
+    int angle = left ? left * left * 5 / 600 + 330 : 330 * fx_cos((int)((age - 700u) / 1u)) / 4096;
+    fx_spin(rows, w, h, cx, cy, scale, angle);
+}
+
+void spin_icon(const char *icon, int cx, int cy, int scale, uint32_t age) {
+    uint32_t rows[24];
+    int w = 0, h = ui_icon_rows(icon, rows, &w);
+    spin(rows, w, h, cx, cy, scale, age);
+}
+
+static void face_menu(uint32_t now) {
+    enum { TOP = 106, STEP = 32 };
+    static int bar, was;
+    static uint32_t since;
+    int at = g_ui.sel - HOME_FACES, n = g_ui.item_count - HOME_FACES;
+    if (at < 0 || at > 5) at = 0;
+    if (at != was || now - s_face_ms < 60u) { if (now - s_face_ms < 60u) bar = at * STEP; was = at; since = now; }
+    ui_fx(0, TOP);
+    spin(MENU_ICONS[at], 32, 24, 60, 27, 2, now - since);
+    for (int i = 0; i < n; i++) {
+        const MItem *it = &g_ui.items[HOME_FACES + i];
+        int y = TOP + i * STEP, rw = it->right[0] ? ui_text_width(it->right, F_XS) : 0;
+        if (rw > 60) rw = 60;
+        ui_text(ui_caps(it->label), 18, y + 1, 196 - rw, AL_LEFT, C_TEXT, F_LB);
+        if (rw) ui_text(it->right, 222 - rw, y + 8, rw, AL_LEFT, i == at ? C_TEXT : C_MUTED, F_XS);
+    }
+    ui_select(0, TOP + ui_glide(&bar, at * STEP), 240, STEP, C_TEXT);
+    for (int i = 0; i < 4; i++) ui_rect(76 + i * 24, 306, 16, 4, i == 3 ? C_TEXT : C_PANEL2, 0);
+    ui_floor(300);
+}
+
+int faces_every(void) { return g_ui.sel == 1 ? 90 : 40; }
+
+void faces_draw_home(uint32_t now) {
+    static int face = -1;
+    bool qr = false;
+    int shown = g_ui.sel < HOME_FACES ? g_ui.sel : HOME_FACES;
+    if (!ui_begin_bare()) return;
+    if (shown != face || now - s_home_ms > 1500u) { face = shown; s_face_ms = now; }     // looked at anew
+    s_home_ms = now;
+    if (g_ui.toast[0] && (int32_t)(g_ui.toast_until - clock_ms()) <= 0) g_ui.toast[0] = 0;
+    if (shown == 0) face_agents(now);
+    else if (shown == 1) face_today(now);
+    else if (shown == 2) qr = face_pass(now);
+    else face_menu(now);
+    ui_end();
+    if (!qr || g_ui.toast[0]) ui_qr_hide();
+}
+
+void faces_leave_home(void) { ui_qr_hide(); s_home_ms = 0; }
+
+// ---------- pages ----------
+
+static int s_page;
+static bool s_draw_now;
+static uint32_t s_draw_ms, s_enter_ms;
+
+static link_detail_t s_detail;           // PG_AGENT
+static link_agent_t s_who;
+static uint32_t s_detail_seq;
+static uint32_t s_detail_ms;
+static int s_scroll, s_height, s_shown, s_reveal_y;     // s_shown follows s_scroll
+
+static link_alert_t s_alert;             // PG_ALERT
+static bool s_alert_event;
+static uint32_t s_alert_seen, s_event_told;
+static int s_slide;
+
+enum { TALK_START, TALK_ON, TALK_WAIT, TALK_MAY, TALK_DONE, TALK_FAIL };      // MAY: the assistant asks before it runs a command
+static struct { int state; bool note, ask, held, more; uint32_t since, news_ms, done_ms, seq, eyes; link_said_t said; } s_talk;
+
+uint32_t agent_key(const char *id) {
+    uint32_t h = 2166136261u;
+    while (*id) h = (h ^ (uint8_t)*id++) * 16777619u;
+    return h ? h : 1;
+}
+
+static bool find_agent(uint32_t key, link_agent_t *out) {
+    link_agent_t a[LINK_MAX_AGENTS];
+    int c[AGENT_STATES], n = link_agents(a, c);
+    for (int i = 0; i < n; i++) if (agent_key(a[i].id) == key) { *out = a[i]; return true; }
+    return false;
+}
+
+static int flow(const char *txt, int y, int font, uint32_t col) {
+    int step = ui_font(font)->line_height + 3;
+    while (*txt) {
+        size_t len = ui_line_break(txt, font, 204);
+        char buf[140];
+        size_t vis = len;
+        while (vis && txt[vis - 1] == ' ') vis--;
+        ui_utf8_copy(buf, vis + 1 < sizeof(buf) ? vis + 1 : sizeof(buf), txt);
+        if (y >= UI_BODY_TOP - 2 && y + step <= UI_BODY_BOT + 2 && y <= s_reveal_y) ui_text(buf, 18, y, 206, AL_LEFT, col, font);
+        txt += len;
+        while (*txt == ' ' || *txt == '\n') txt++;
+        y += step;
+    }
+    return y;
+}
+
+// Text comes in from the top, a line at a time.
+static void reveal(uint32_t since, uint32_t now) { s_reveal_y = now - since < 400u ? UI_BODY_TOP + (int)(now - since) * 3 / 4 : 10000; }
+
+static void scroll_legend(const char *ok) {
+    int view = UI_BODY_BOT - UI_BODY_TOP;
+    if (s_height <= view) { ui_legend_tap("", ok, ""); return; }
+    int thumb = view * view / s_height;
+    ui_rect(231, UI_BODY_TOP, 4, view, C_PANEL2, 0);
+    ui_rect(231, UI_BODY_TOP + (view - thumb) * s_scroll / (s_height - view), 4, thumb, C_TEXT, 0);
+    ui_legend_tap(T("Up", "向上"), ok, T("Down", "向下"));
+}
+
+static void draw_agent(uint32_t now) {
+    char st[32];
+    (void)find_agent((uint32_t)g_ui.param, &s_who);
+    if (!ui_begin(s_who.name)) { s_draw_now = true; return; }
+    agent_state_text(&s_who, st, sizeof(st));
+    int y = UI_BODY_TOP + 2 - ui_glide(&s_shown, s_scroll);
+    s_reveal_y = 10000;
+    y = flow(st, y, F_LB, s_who.state == AGENT_ASK ? C_HOT : C_TEXT) + 4;
+    reveal(s_detail_ms, now);
+    if (!s_detail_seq) {
+        s_reveal_y = 10000;
+        flow(T("Asking the Mac...", "正在问 Mac…"), y, F_M, C_MUTED);
+        s_height = 0;
+    } else {
+        if (s_detail.ask[0]) { y = flow(T("You asked", "你说的"), y, F_XS, C_MUTED); y = flow(s_detail.ask, y, F_M, C_MUTED) + 8; }
+        if (s_detail.text[0]) { y = flow(T("Its last words", "它最后说的"), y, F_XS, C_MUTED); y = flow(s_detail.text, y, F_M, C_TEXT); }
+        s_height = y + s_shown - UI_BODY_TOP;
+    }
+    scroll_legend(T("Speak", "说话"));
+    ui_legend_hold("", "");
+    ui_end();
+}
+
+static void agent_scroll(int by) {
+    int room = s_height - (UI_BODY_BOT - UI_BODY_TOP);
+    s_scroll += by;
+    if (s_scroll > room) s_scroll = room;
+    if (s_scroll < 0) s_scroll = 0;
+}
+
+static void draw_alert(uint32_t now) {
+    if (!ui_begin_bare()) { s_draw_now = true; return; }
+    int st = s_alert.who.state;
+    uint32_t band = st == AGENT_ASK || s_alert_event ? C_HOT : C_TEXT;
+    int top = 168 + ui_glide(&s_slide, 0);                       // the band comes up from below
+    ui_fx(0, 168);
+    fx_dog(st == AGENT_ASK || s_alert_event ? SP_NEEDS : st == AGENT_LIMIT ? SP_LIMIT : SP_DONE, now - s_enter_ms, 84, wait_left(s_alert.who.at));
+    ui_rect(0, top, 240, 320 - top, band, 0);
+    int f = ui_head_font(s_alert.who.name, 204), y = top + 6;
+    y += ui_text_wrap(s_alert.who.name, 18, y, 204, f == F_M ? 2 : 1, AL_LEFT, C_INK, f);
+    char sub[48], s[24];
+    span(s_alert.secs, s, sizeof(s));
+    if (s_alert_event) snprintf(sub, sizeof(sub), T("starts in %s", "%s后开始"), s);
+    else if (st == AGENT_LIMIT) { char t[8]; hhmm(s_alert.who.at, t); snprintf(sub, sizeof(sub), T("no quota until %s", "额度用完，%s 恢复"), t); }
+    else snprintf(sub, sizeof(sub), T("done after %s", "做完了，用了 %s"), s);
+    if (st != AGENT_ASK || s_alert_event) {              // red and the exclamation mark say it, the question needs the room
+        ui_text(sub, 18, y, 204, AL_LEFT, C_INK, F_M);
+        y += 24;
+    }
+    int step = ui_font(F_M)->line_height + (ui_lang() ? 4 : 2), room = (top + 124 - y) / step;
+    if (room > 0) ui_text_wrap(s_alert.text, 18, y, 204, room, AL_LEFT, C_INK, F_M);
+    ui_text(s_alert_event ? T("Any button closes this", "按任意键关闭") : T("OK reads it, UP or DOWN closes", "确定键查看，上下键关闭"),
+            24, top + 128, 192, AL_CENTER, C_INK, F_XS);
+    ui_end();
+}
+
+// What the assistant sees of the Mac: a new picture is scanned in from the top, the cross glides to where it clicks.
+static struct { int w, h, scan, x, y, tx, ty; uint32_t seq, picture, since, hit; uint8_t bits[LINK_EYE_BYTES]; } s_eye;
+
+static bool eye_open(void) {
+    link_eye_t e;
+    return link_eye(&e) && e.w > 0;
+}
+
+static void draw_eye(uint32_t now) {
+    link_eye_t e;
+    uint32_t seq = link_eye(&e);
+    int wide = (e.w + 7) / 8;
+    if (e.w != s_eye.w || e.h != s_eye.h) {
+        memset(&s_eye, 0, sizeof(s_eye));
+        s_eye.w = e.w;
+        s_eye.h = e.h;
+        s_eye.x = e.w * 8;
+        s_eye.y = e.h * 8;
+        s_eye.tx = s_eye.ty = -1;
+    }
+    if (e.picture != s_eye.picture) { s_eye.picture = e.picture; s_eye.scan = 0; s_eye.since = now; }
+    if (seq != s_eye.seq) { s_eye.seq = seq; s_eye.tx = e.x; s_eye.ty = e.y; s_eye.hit = 0; }
+    int until = (int)(now - s_eye.since) * e.h / 380 + 1;
+    for (; s_eye.scan < e.h && s_eye.scan < until; s_eye.scan++) {
+        uint8_t row[15];
+        if (link_eye_row(s_eye.scan, row)) memcpy(s_eye.bits + s_eye.scan * wide, row, (size_t)wide);
+    }
+    int x0 = (FX_W - e.w) / 2, y0 = 12 + (60 - e.h) / 2;
+    ui_fx(0, 156);
+    fx_box(x0 - 2, y0 - 2, e.w + 4, e.h + 4, FX_WHITE);
+    fx_box(x0 - 1, y0 - 1, e.w + 2, e.h + 2, FX_NONE);
+    for (int y = 0; y < e.h; y++) for (int x = 0; x < e.w; x++)
+        if (s_eye.bits[y * wide + (x >> 3)] >> (7 - (x & 7)) & 1) fx_dot(x0 + x, y0 + y, FX_WHITE);
+    if (s_eye.scan < e.h) { fx_box(x0, y0 + s_eye.scan, e.w, 2, FX_NONE); fx_box(x0, y0 + s_eye.scan, e.w, 1, FX_RED); }
+    fx_box(56, y0 + e.h + 2, 8, 3, FX_WHITE);                                 // the foot of the screen
+    fx_box(48, y0 + e.h + 5, 24, 1, FX_WHITE);
+    if (s_eye.tx < 0) return;
+    int gx = ui_glide(&s_eye.x, s_eye.tx * 16 + 8), gy = ui_glide(&s_eye.y, s_eye.ty * 16 + 8);
+    int px = x0 + gx / 16, py = y0 + gy / 16;
+    for (int k = -7; k <= 7; k++) {
+        if (k > -3 && k < 3) continue;
+        int hx = px + k, vy = py + k;
+        if (hx >= x0 && hx < x0 + e.w) { fx_dot(hx, py - 1, FX_NONE); fx_dot(hx, py + 1, FX_NONE); fx_dot(hx, py, FX_RED); }
+        if (vy >= y0 && vy < y0 + e.h) { fx_dot(px - 1, vy, FX_NONE); fx_dot(px + 1, vy, FX_NONE); fx_dot(px, vy, FX_RED); }
+    }
+    fx_dot(px, py, FX_RED);
+    if (gx != s_eye.tx * 16 + 8 || gy != s_eye.ty * 16 + 8) return;
+    if (!s_eye.hit) s_eye.hit = now | 1u;
+    if (now - s_eye.hit < 420u) { fx_ping(px, py, 3 + (int)(now - s_eye.hit) / 38, FX_RED); fx_ping(px, py, 4 + (int)(now - s_eye.hit) / 38, FX_NONE); }
+}
+
+static void thinking(int out[10], uint32_t now) {
+    for (int i = 0; i < 10; i++) out[i] = 26 + 24 * fx_sin((int)now * 2 + i * 900) / 4096;
+}
+
+static void draw_working(uint32_t now) {
+    if (!ui_begin_bare()) { s_draw_now = true; return; }
+    int y = 160;
+    if (eye_open()) draw_eye(now);
+    else {
+        int band[10];
+        thinking(band, now);
+        ui_fx(0, 156);
+        fx_sphere(60, 40, 32, now, band);
+    }
+    bool told = s_talk.said.heard[0];
+    if (told) {
+        int w = 204;
+        if (s_talk.said.steps > 0) {
+            char n[16];
+            snprintf(n, sizeof(n), T("step %d", "第 %d 步"), s_talk.said.steps % 1000);
+            int nw = ui_text_width(n, F_XS);
+            ui_text(n, 222 - nw, y, nw, AL_LEFT, C_HOT, F_XS);
+            w -= nw + 10;
+        }
+        ui_text(s_talk.said.heard, 18, y, w, AL_LEFT, C_MUTED, F_XS);
+        y += 24;
+    }
+    const char *how = s_talk.said.how;
+    const char *step = !told ? T("Working out what you said", "正在听懂你说的") : strcmp(how, "step") == 0 ? s_talk.said.text : T("Thinking", "正在想");
+    ui_text_wrap(step, 18, y, 204, 4, AL_LEFT, C_TEXT, F_M);
+    ui_text(T("UP or DOWN stops it", "按上下键停止"), 16, 278, 208, AL_CENTER, C_MUTED, F_XS);
+    ui_text(T("Hold OK to say more", "按住确定键接着说"), 16, 295, 208, AL_CENTER, C_MUTED, F_XS);
+    ui_end();
+}
+
+static int lines_of(const char *txt, int font, int w) {
+    int n = 0;
+    for (const char *p = txt; *p; n++) {
+        p += ui_line_break(p, font, w);
+        while (*p == ' ' || *p == '\n') p++;
+    }
+    return n;
+}
+
+// The whole command is shown, or it is not asked about.
+static int may_band(void) { return 52 + (lines_of(s_talk.said.text, F_M, 204) > 1 ? 2 : 1) * (ui_font(F_M)->line_height + 4); }
+
+static bool command_font(int *font) {
+    for (*font = F_S; ; *font = F_XS) {
+        if (lines_of(s_talk.said.cmd, *font, 200) * (ui_font(*font)->line_height + 2) <= 276 - may_band()) return true;
+        if (*font == F_XS) return false;
+    }
+}
+
+static void draw_may(uint32_t now) {
+    int font, band = may_band();
+    (void)command_font(&font);
+    if (!ui_begin_bare()) { s_draw_now = true; return; }
+    ui_rect(0, 0, 240, band, C_HOT, 0);
+    ui_head(ui_caps(BIG("Run this?", "要运行吗")), 18, 26, 160, C_INK);
+    char left[8];
+    uint32_t gone = (now - s_talk.since) / 1000u;
+    snprintf(left, sizeof(left), "%u", (unsigned)(gone < 60u ? 60u - gone : 0u));
+    ui_text(left, 178, 26 - ui_font(F_LB)->line_height / 2, 44, AL_RIGHT, C_INK, F_LB);
+    ui_text_wrap(s_talk.said.text, 18, 48, 204, 2, AL_LEFT, C_INK, F_M);
+    int y = band + 8, step = ui_font(font)->line_height + 2;
+    for (const char *p = s_talk.said.cmd; *p; y += step) {
+        size_t len = ui_line_break(p, font, 200);
+        char buf[140];
+        ui_utf8_copy(buf, len + 1 < sizeof(buf) ? len + 1 : sizeof(buf), p);
+        for (char *c = buf; *c; c++) if (*c == '\n') *c = ' ';
+        ui_text(buf, 18, y, 206, AL_LEFT, C_TEXT, font);
+        p += len;
+        while (*p == ' ' || *p == '\n') p++;
+    }
+    ui_rect(18, 283, 204, 1, C_PANEL2, 0);
+    ui_text(T("OK: run it", "确定键：运行"), 22, 290, 94, AL_LEFT, C_TEXT, F_XS);
+    ui_text(T("UP or DOWN: no", "上下键：不运行"), 114, 290, 104, AL_RIGHT, C_TEXT, F_XS);
+    ui_end();
+}
+
+static void draw_answer(uint32_t now) {
+    if (!ui_begin(ui_caps(T("Answer", "回答")))) { s_draw_now = true; return; }
+    int y = UI_BODY_TOP + 2 - ui_glide(&s_shown, s_scroll);
+    reveal(s_talk.done_ms, now);
+    if (s_talk.said.heard[0]) y = flow(s_talk.said.heard, y, F_XS, C_MUTED) + 8;
+    y = flow(s_talk.said.text, y, F_M, C_TEXT);
+    s_height = y + s_shown - UI_BODY_TOP;
+    scroll_legend(s_talk.said.page >= 0 ? T("Open", "打开") : T("Close", "关闭"));
+    ui_text(T("Hold OK to say more", "按住确定键接着说"), 18, 293, 204, AL_CENTER, C_MUTED, F_XS);
+    ui_end();
+}
+
+static void draw_written(uint32_t now) {
+    if (!ui_begin_bare()) { s_draw_now = true; return; }
+    bool copied = strcmp(s_talk.said.how, "copied") == 0, few = lines_of(s_talk.said.text, F_M, 204) <= 3;
+    int y = few ? 172 : 14;
+    if (few) { ui_fx(0, 166); fx_dog(SP_DONE, now - s_talk.done_ms, 82, 0); }
+    ui_text(s_talk.note ? T("Saved as a note", "已记下") : copied ? T("Copied: cmd+v", "已复制 cmd+v") : T("Typed", "已输入"),
+            18, y, 204, AL_LEFT, C_TEXT, F_LB);
+    ui_text_wrap(s_talk.said.text, 18, y + 38, 204, few ? 3 : 11, AL_LEFT, C_TEXT, F_M);
+    ui_text(T("Any button closes this", "按任意键关闭"), 30, 296, 180, AL_CENTER, C_MUTED, F_XS);
+    ui_end();
+}
+
+static const char *what_failed(const char *how, const char **why) {
+    if (strcmp(how, "silence") == 0) { *why = T("Hold OK while you speak, about a hand away.", "说话时一直按住确定键，离嘴一掌远。"); return BIG("Heard nothing", "没听清"); }
+    if (strcmp(how, "model") == 0) { *why = T("Run keybox hub on the Mac: it says how to get it.", "在 Mac 上看 keybox hub 的提示，按提示下载。"); return BIG("No model", "缺语音模型"); }
+    if (strcmp(how, "link") == 0) { *why = T("Run keybox hub on the Mac, on the same Wi-Fi or by cable.", "在 Mac 上运行 keybox hub，用同一个 Wi-Fi 或数据线。"); return BIG("No Mac", "没连上 Mac"); }
+    if (strcmp(how, "key") == 0) { *why = T("Anthropic did not accept the key. Set a new one: keybox hub-set --ai-key", "Anthropic 不接受这个密钥。换一个：keybox hub-set --ai-key"); return BIG("Key refused", "密钥无效"); }
+    if (strcmp(how, "credit") == 0) { *why = T("Add credit to the Anthropic account and try again.", "给 Anthropic 账户充值后再试。"); return BIG("No credit", "余额不足"); }
+    if (strcmp(how, "busy") == 0) { *why = T("Try again in a minute.", "过一分钟再试。"); return BIG("Claude busy", "Claude 正忙"); }
+    if (strcmp(how, "net") == 0) { *why = T("The Mac could not reach Claude. Try again.", "Mac 连不上 Claude，请再试一次。"); return BIG("No internet", "Mac 没有网络"); }
+    *why = s_talk.ask ? T("The assistant got stuck. Try again.", "助手没能完成，请再试一次。") : T("The Mac could not write it down. Try again.", "Mac 没能转成文字，请再试一次。");
+    return BIG("Did not work", "没有成功");
+}
+
+static void draw_talk(uint32_t now) {
+    if (s_talk.ask && s_talk.state == TALK_WAIT) { draw_working(now); return; }
+    if (s_talk.state == TALK_MAY) { draw_may(now); return; }
+    if (s_talk.state == TALK_DONE && strcmp(s_talk.said.how, "done") == 0) { draw_answer(now); return; }
+    if (s_talk.state == TALK_DONE) { draw_written(now); return; }
+
+    static int band[10];
+    int heard[10] = {0};
+    const char *why = "", *head = s_talk.state == TALK_ON ? BIG("Listening", "在听") : s_talk.state == TALK_WAIT ? BIG("Writing", "转成文字") : BIG("Wait", "稍等");
+    bool failed = s_talk.state == TALK_FAIL, silent = failed && strcmp(s_talk.said.how, "silence") == 0;
+    if (failed) head = what_failed(s_talk.said.how, &why);
+    if (s_talk.state == TALK_ON) audio_kit_mic_bands(heard);
+    else if (s_talk.state == TALK_WAIT) thinking(heard, now);
+    for (int i = 0; i < 10; i++) band[i] += (heard[i] - band[i]) * 3 / 5;
+
+    if (!ui_begin_bare()) { s_draw_now = true; return; }
+    ui_fx(0, 200);
+    if (failed && !silent) fx_dog(SP_OFFLINE, now, 88, 0);
+    else fx_sphere(60, failed ? 46 : 50, failed ? 36 : 43, silent ? 0 : now, band);
+    int cy = failed ? 203 : 218;
+    ui_head_mid(ui_caps(head), cy, 208, failed ? C_HOT : C_TEXT);
+    if (failed) ui_text_wrap(why, 18, 227, 204, 3, AL_CENTER, C_TEXT, F_M);
+    else if (s_talk.state == TALK_ON) {
+        char t[12];
+        uint32_t s = (now - s_talk.since) / 1000u;
+        snprintf(t, sizeof(t), "%u:%02u", (unsigned)(s / 60u), (unsigned)(s % 60u));
+        ui_text(t, 60, 244, 120, AL_CENTER, C_TEXT, F_LB);
+    }
+    const char *foot = failed ? T("Any button closes this", "按任意键关闭") : s_talk.state == TALK_WAIT ? T("UP or DOWN cancels", "上下键取消")
+                     : s_talk.held ? T("Let go when you are done", "说完松开") : T("OK: done, UP or DOWN: cancel", "说完按确定键，上下键取消");
+    ui_text(foot, 20, 292, 200, AL_CENTER, C_MUTED, F_XS);
+    ui_end();
+}
+
+static void draw_pass_page(void) {
+    static char name[44], line[64], link[204];
+    store_pass(name, sizeof(name), line, sizeof(line), link, sizeof(link));
+    if (!ui_begin(name)) { s_draw_now = true; return; }
+    const char *shown = strncmp(link, "https://", 8) == 0 ? link + 8 : link;
+    ui_qr_plate(24, 61, 192);
+    ui_text(shown, 18, 269, 204, AL_CENTER, C_TEXT, F_S);
+    ui_text(T("Hold OK to go back", "长按确定键返回"), 40, 294, 160, AL_CENTER, C_MUTED, F_XS);
+    ui_floor(284);
+    ui_end();
+    ui_qr_show(link, 24, 61, 192);
+}
+
+static void draw(uint32_t now) {
+    s_draw_now = false;
+    s_draw_ms = now;
+    if (s_page == PG_AGENT) draw_agent(now);
+    else if (s_page == PG_ALERT) draw_alert(now);
+    else if (s_page == PG_TALK) draw_talk(now);
+    else if (s_page == PG_PASS) draw_pass_page();
+}
+
+static void talk_fail(const char *how) {
+    s_talk.state = TALK_FAIL;
+    snprintf(s_talk.said.how, sizeof(s_talk.said.how), "%s", how);
+    s_talk.since = clock_ms();
+    s_draw_now = true;
+}
+
+static void talk_finish(bool drop) {
+    bool heard = s_talk.state == TALK_ON;
+    audio_kit_mic_close();                  // first, so that the last word is sent too
+    bool sent = link_talk_stop(drop || !heard);
+    if (drop) return;
+    if (!heard && s_talk.more) { s_talk.state = TALK_WAIT; s_talk.news_ms = clock_ms(); s_draw_now = true; return; }
+    if (!heard) { talk_fail("silence"); return; }
+    if (!sent) { talk_fail("link"); return; }
+    s_talk.state = TALK_WAIT;
+    s_talk.since = s_talk.news_ms = clock_ms();
+    link_said_t last;                       // said about the request before this one, except for a question which still waits
+    uint32_t seq = link_said(&last);
+    if (strcmp(last.how, "may") != 0) s_talk.seq = seq;
+    s_draw_now = true;
+}
+
+static void talk_open_page(void) {
+    int page = s_talk.said.page, param = s_talk.said.param;
+    s_talk.state = TALK_DONE;
+    ui_go_back();
+    if (page > 0) ui_open_from_item(page, param);
+    else ui_go_home();
+}
+
+static void talk_hears(uint32_t now) {
+    const char *how = s_talk.said.how;
+    s_talk.since = s_talk.news_ms = s_talk.done_ms = now;
+    s_draw_now = true;
+    if (!s_talk.said.ok) s_talk.state = TALK_FAIL;
+    else if (strcmp(how, "go") == 0) talk_open_page();
+    else if (strcmp(how, "heard") == 0 || strcmp(how, "step") == 0) s_talk.state = TALK_WAIT;
+    else if (strcmp(how, "may") == 0) {
+        int font;
+        if (s_talk.said.n && command_font(&font)) { s_talk.state = TALK_MAY; (void)audio_kit_chime(1); }
+        else (void)link_may(s_talk.said.n, false, false);
+    } else s_talk.state = TALK_DONE;
+    if (s_talk.state >= TALK_DONE) link_eye_forget();
+}
+
+bool face_live_owns(int page) { return page >= PG_AGENT && page <= PG_PASS; }
+bool face_live_talking(void) { return s_page == PG_TALK; }
+bool face_live_asking(void) { return s_page == PG_TALK && s_talk.ask && (s_talk.state == TALK_WAIT || s_talk.state == TALK_MAY); }
+int faces_talk_flags(void) { return TALK_HELD | (link_can_ask() ? TALK_ASK : g_ui.sel == 1 ? TALK_NOTE : 0); }
+
+bool face_live_talk_on(void) {
+    if (!s_talk.ask || s_talk.state < TALK_WAIT) return false;
+    if (s_talk.state == TALK_MAY) (void)link_may(s_talk.said.n, false, true);     // it is told something else instead
+    face_live_enter(PG_TALK, TALK_HELD | TALK_ASK | (s_talk.state < TALK_DONE ? TALK_MORE : 0));
+    return true;
+}
+
+void face_live_enter(int page, int param) {
+    uint32_t now = clock_ms();
+    s_page = page;
+    s_enter_ms = now;
+    if (page == PG_AGENT) {
+        s_scroll = s_height = s_shown = 0;
+        s_detail_seq = 0;
+        memset(&s_who, 0, sizeof(s_who));
+        if (!find_agent((uint32_t)param, &s_who) && agent_key(s_alert.who.id) == (uint32_t)param) s_who = s_alert.who;
+        (void)link_ask_detail(s_who.id);
+    } else if (page == PG_TALK) {
+        link_said_t before = s_talk.said;
+        memset(&s_talk, 0, sizeof(s_talk));
+        s_talk.more = param & TALK_MORE;
+        if (s_talk.more) memcpy(s_talk.said.heard, before.heard, sizeof(before.heard));
+        s_talk.note = param & TALK_NOTE;
+        s_talk.ask = param & TALK_ASK;
+        s_talk.held = param & TALK_HELD;
+        s_talk.said.page = -1;
+        s_scroll = s_height = s_shown = 0;
+        s_talk.since = now;
+        if (!(param & TALK_MORE)) link_eye_forget();
+        s_talk.eyes = link_eye(NULL);
+        s_talk.seq = link_said(NULL);
+        if (link_kind() == LINK_NONE || !link_talk_start(s_talk.ask ? TALK_TO_ASK : s_talk.note ? TALK_TO_NOTE : TALK_TO_TYPE)) talk_fail("link");
+        else audio_kit_mic_open();
+    } else if (page == PG_ALERT) s_slide = 150;
+    draw(now);
+}
+
+void face_live_leave(void) {
+    int page = s_page;
+    s_page = 0;
+    if (page == PG_TALK && s_talk.state <= TALK_ON) talk_finish(true);
+    else if (page == PG_TALK && s_talk.state <= TALK_MAY) (void)link_talk_stop(true);
+    if (page == PG_TALK) link_eye_forget();
+    if (page == PG_PASS) ui_qr_hide();
+}
+
+void face_live_key(int kind, int btn) {
+    s_draw_now = true;
+    if (s_page == PG_AGENT) {
+        int by = kind == KB_ACT_LONG ? 600 : 72;
+        if (btn != KB_BTN_OK) agent_scroll(btn == KB_BTN_UP ? -by : by);
+        else if (kind == KB_ACT_TAP) ui_open_from_item(PG_TALK, 0);
+    } else if (s_page == PG_ALERT) {
+        if (kind != KB_ACT_TAP) return;
+        uint32_t key = agent_key(s_alert.who.id);
+        bool read = btn == KB_BTN_OK && !s_alert_event;
+        ui_go_back();
+        if (read) ui_open_from_item(PG_AGENT, (int)key);
+    } else if (s_page == PG_TALK) {
+        if (s_talk.state <= TALK_ON) {
+            if (kind == KB_ACT_RELEASE ? s_talk.held : (kind == KB_ACT_TAP && btn == KB_BTN_OK)) talk_finish(false);
+            else if (kind == KB_ACT_TAP) ui_go_back();
+        } else if (kind != KB_ACT_TAP) {
+            return;
+        } else if (s_talk.state == TALK_MAY) {
+            if (clock_ms() - s_talk.since < 500u) return;               // a press meant for the screen before
+            (void)link_may(s_talk.said.n, btn == KB_BTN_OK, true);
+            s_talk.state = TALK_WAIT;
+            s_talk.said.how[0] = 0;
+            s_talk.since = s_talk.news_ms = clock_ms();
+        } else if (s_talk.state == TALK_DONE && btn != KB_BTN_OK && s_height > UI_BODY_BOT - UI_BODY_TOP) {
+            agent_scroll(btn == KB_BTN_UP ? -72 : 72);
+            s_talk.since = clock_ms();
+        } else if (s_talk.state == TALK_DONE && btn == KB_BTN_OK && s_talk.said.page >= 0) {
+            talk_open_page();
+        } else if (s_talk.state != TALK_WAIT || btn != KB_BTN_OK) ui_go_back();
+    }
+}
+
+void face_live_tick(uint32_t now) {
+    if (s_page == PG_AGENT) {
+        uint32_t seq = link_detail(NULL);
+        if (seq != s_detail_seq) {
+            static link_detail_t d;
+            (void)link_detail(&d);
+            if (strcmp(d.who.id, s_who.id) == 0 && (!s_detail_seq || seq != s_detail_seq)) { s_detail = d; s_detail_seq = seq; s_detail_ms = now; s_draw_now = true; }
+        }
+    } else if (s_page == PG_ALERT) {
+        if (now - s_enter_ms > ALERT_MS) { ui_go_back(); return; }
+    } else if (s_page == PG_TALK) {
+        g_ui.last_activity_ms = now;
+        if (s_talk.state == TALK_START && audio_kit_mic_running()) { s_talk.state = TALK_ON; s_talk.since = now; }
+        else if (s_talk.state <= TALK_ON && link_kind() == LINK_NONE) { audio_kit_mic_close(); talk_fail("link"); }
+        else if (s_talk.state == TALK_START && now - s_talk.since > 2500u) { audio_kit_mic_close(); talk_fail("failed"); }
+        else if (s_talk.state == TALK_ON && now - s_talk.since > 118000u) talk_finish(false);
+        else if (s_talk.state == TALK_WAIT || s_talk.state == TALK_MAY) {
+            uint32_t seq = link_said(&s_talk.said), eyes = link_eye(NULL);
+            if (eyes != s_talk.eyes) { s_talk.eyes = eyes; s_talk.news_ms = now; }
+            if (seq != s_talk.seq) {
+                s_talk.seq = seq;
+                talk_hears(now);
+                if (s_page != PG_TALK) return;
+            } else if (now - s_talk.news_ms > (!s_talk.ask ? 60000u : s_talk.state == TALK_MAY ? 80000u : QUIET_MS)) {
+                (void)link_talk_stop(true);
+                talk_fail("failed");
+            }
+        } else if (s_talk.state >= TALK_DONE && now - s_talk.since > (s_talk.ask && s_talk.state == TALK_DONE ? 60000u : 9000u)) { ui_go_back(); return; }
+    }
+    uint32_t every = ui_is_dimmed() ? 1000u : 40u;
+    if (s_page && s_page != PG_PASS && (s_draw_now || now - s_draw_ms >= every)) draw(now);
+}
+
+// ---------- interruptions ----------
+
+static bool do_not_interrupt(void) {
+    int pg = g_ui.page;
+    return keys_live_owns(pg) || pg == PG_TALK || pg == PG_PHONE_SETUP || pg == PG_CONFIRM || (pg != PG_ALERT && lab_live_owns(pg) && lab_live_keeps_screen_on());
+}
+
+static void interrupt(uint32_t now) {
+    ui_wake();
+    (void)audio_kit_chime(s_alert.who.state == AGENT_ASK || s_alert_event ? 3 : 1);
+    if (do_not_interrupt()) {
+        char msg[96], name[52];
+        ui_utf8_copy(name, sizeof(name), s_alert.who.name);
+        snprintf(msg, sizeof(msg), s_alert_event ? T("Soon: %s", "快开始了：%s") : s_alert.who.state == AGENT_ASK ? T("%s asks you", "%s 在等你")
+                 : s_alert.who.state == AGENT_LIMIT ? T("%s is out of quota", "%s 额度用完") : T("%s is done", "%s 做完了"), name);
+        ui_toast(msg, s_alert.who.state == AGENT_ASK, now);
+        return;
+    }
+    if (g_ui.page == PG_ALERT) { s_enter_ms = now; s_slide = 150; s_draw_now = true; return; }
+    ui_open_from_item(PG_ALERT, 0);
+}
+
+void faces_background_tick(uint32_t now) {
+    assistant_tick(now);
+    static uint32_t looked;
+    uint32_t seq = link_alert(NULL);
+    int want = store_alerts();
+    if (seq != s_alert_seen) {
+        static link_alert_t a;
+        s_alert_seen = link_alert(&a);
+        bool ask = a.who.state == AGENT_ASK;
+        if (want != ALERTS_OFF && (ask || (want == ALERTS_ALL && a.secs >= LONG_TURN_S))) {
+            s_alert = a;
+            s_alert_event = false;
+            interrupt(now);
+        }
+    }
+    if (now - looked < 1000u || !clock_ok()) return;
+    looked = now;
+    static link_today_t d;
+    if (want == ALERTS_OFF || !link_today(&d) || !d.count) return;
+    uint32_t t = (uint32_t)time(NULL);
+    for (int i = 0; i < d.count; i++) {
+        if (d.event[i].at <= t || d.event[i].at - t > SOON_S || d.event[i].at <= s_event_told) continue;
+        s_event_told = d.event[i].at;
+        memset(&s_alert, 0, sizeof(s_alert));
+        snprintf(s_alert.who.name, sizeof(s_alert.who.name), "%s", d.event[i].name);
+        snprintf(s_alert.text, sizeof(s_alert.text), "%s", d.event[i].where);
+        s_alert.who.state = AGENT_DONE;
+        s_alert.secs = d.event[i].at - t + 59u;
+        s_alert_event = true;
+        interrupt(now);
+        return;
+    }
+}

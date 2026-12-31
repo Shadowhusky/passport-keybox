@@ -1,0 +1,231 @@
+// Help cards. Line starts: "# " heading, "$ " command to type on the Mac, "- " bullet.
+#include "ui_core.h"
+#include "app_kb.h"
+
+static const Tr DOCS[] = {
+    [DOC_PAIRING] = {
+        "The badge becomes a Bluetooth keyboard and mouse.\n"
+        "# Connect\n"
+        "- On the computer, open Bluetooth settings\n"
+        "- Choose KeyBox and allow it\n"
+        "- The link icon at the top turns white\n"
+        "# It will not connect?\n"
+        "- Remove the old KeyBox entry on the computer\n"
+        "- On the badge: Bluetooth, Forget pairings\n"
+        "- Pair again\n"
+        "# No Bluetooth?\n"
+        "Plug the badge into your Mac and run:\n"
+        "$ keybox bridge\n"
+        "The Mac then types for the badge over USB.",
+        "胸牌可以当作蓝牙键盘和鼠标使用。\n"
+        "# 连接\n"
+        "- 在电脑上打开蓝牙设置\n"
+        "- 选择 KeyBox 并允许连接\n"
+        "- 顶部的连接图标会变白\n"
+        "# 连不上？\n"
+        "- 在电脑上删除旧的 KeyBox\n"
+        "- 在胸牌上选“蓝牙”里的“清除配对”\n"
+        "- 重新配对\n"
+        "# 不想用蓝牙？\n"
+        "用数据线连接 Mac，然后运行：\n"
+        "$ keybox bridge\n"
+        "之后由 Mac 通过 USB 代为输入。",
+    },
+    [DOC_WIFI_SETUP] = {
+        "The badge has no keyboard, so you enter the password on a phone or a Mac.\n"
+        "# With a phone\n"
+        "- Wi-Fi, Set up by phone\n"
+        "- Scan the code and open the page\n"
+        "- Enter the network and password\n"
+        "# With a Mac\n"
+        "$ keybox wifi \"My Wi-Fi\" --apply\n"
+        "It asks for the password without showing it.\n"
+        "# Good to know\n"
+        "- Only 2.4 GHz networks work\n"
+        "- Wi-Fi and Bluetooth take turns: turning one on pauses the other",
+        "胸牌没有键盘，所以密码要在手机或 Mac 上输入。\n"
+        "# 用手机\n"
+        "- 选“Wi-Fi”里的“用手机设置”\n"
+        "- 扫码连接，然后打开网页\n"
+        "- 填写网络名称和密码\n"
+        "# 用 Mac\n"
+        "$ keybox wifi \"My Wi-Fi\" --apply\n"
+        "输入密码时不会显示出来。\n"
+        "# 注意\n"
+        "- 只支持 2.4 GHz 网络\n"
+        "- Wi-Fi 和蓝牙不能同时使用，打开一个，另一个会暂停",
+    },
+    [DOC_VAULT_TOTP] = {
+        "Add keys on your Mac, or on the badge's web page.\n"
+        "# 2FA code\n"
+        "$ keybox totp-add GitHub SECRET\n"
+        "SECRET is the setup key the website shows next to its QR code.\n"
+        "# Password\n"
+        "$ keybox vault-add GitHub NAME\n"
+        "It asks for the password without showing it.\n"
+        "# Using them\n"
+        "- Press OK, then click the box on your computer\n"
+        "- The badge types after 3 seconds\n"
+        "- Press OK again to cancel\n"
+        "# Keep a backup\n"
+        "$ keybox backup\n"
+        "The file holds your secrets in plain text, so store it safely. Losing the badge must not lock you out.",
+        "可以在 Mac 上添加，也可以在胸牌的网页上添加。\n"
+        "# 动态验证码\n"
+        "$ keybox totp-add GitHub SECRET\n"
+        "SECRET 是网站在二维码旁边显示的设置密钥。\n"
+        "# 密码\n"
+        "$ keybox vault-add GitHub NAME\n"
+        "输入密码时不会显示出来。\n"
+        "# 使用\n"
+        "- 按确定键，然后点一下电脑上的输入框\n"
+        "- 3 秒后胸牌自动输入\n"
+        "- 再按一次确定键可以取消\n"
+        "# 记得备份\n"
+        "$ keybox backup\n"
+        "备份文件里的密钥是明文，请妥善保管。这样即使胸牌丢了，也不会登录不了账号。",
+    },
+    [DOC_MACROS] = {
+        "One press sends a key combination, a media key or a line of text.\n"
+        "# Examples\n"
+        "$ keybox macro-add Undo cmd+z\n"
+        "$ keybox macro-add Mute c:mute\n"
+        "$ keybox macro-add Hi text:Hello\n"
+        "# How to write them\n"
+        "- Keys: cmd, ctrl, alt, shift and one key, joined with +\n"
+        "- Media: c: and play, next, prev, mute, vol+ or vol-\n"
+        "- Text: text: and what to type, in English letters",
+        "按一下，就能发送组合键、媒体键或一段文字。\n"
+        "# 例子\n"
+        "$ keybox macro-add Undo cmd+z\n"
+        "$ keybox macro-add Mute c:mute\n"
+        "$ keybox macro-add Hi text:Hello\n"
+        "# 写法\n"
+        "- 组合键：cmd、ctrl、alt、shift 加一个键，用 + 连接\n"
+        "- 媒体键：c: 加 play、next、prev、mute、vol+ 或 vol-\n"
+        "- 文字：text: 加要输入的内容，只支持英文字符",
+    },
+    [DOC_HTTP_WOL] = {
+        "# HTTP keys\n"
+        "One press calls a web address, for example a smart lamp or Home Assistant. There are 8 of them.\n"
+        "$ keybox http-set 0 Lamp GET http://192.168.1.20/on\n"
+        "Add --header and --body for POST.\n"
+        "# Wake a PC\n"
+        "One press wakes a sleeping computer on your network. There are 4 of them.\n"
+        "$ keybox wol-set 0 PC AA:BB:CC:DD:EE:FF\n"
+        "- Turn on Wake-on-LAN on that computer first\n"
+        "- A network cable works best\n"
+        "Both need the badge to be on Wi-Fi.",
+        "# HTTP 按键\n"
+        "按一下就访问一个网址，比如控制智能灯或 Home Assistant。最多 8 个。\n"
+        "$ keybox http-set 0 Lamp GET http://192.168.1.20/on\n"
+        "POST 请求可以加 --header 和 --body。\n"
+        "# 唤醒电脑\n"
+        "按一下就唤醒局域网里睡眠的电脑。最多 4 台。\n"
+        "$ keybox wol-set 0 PC AA:BB:CC:DD:EE:FF\n"
+        "- 先在那台电脑上打开网络唤醒功能\n"
+        "- 用网线连接最可靠\n"
+        "这两项都需要胸牌连上 Wi-Fi。",
+    },
+    [DOC_HARDWARE] = {
+        "KeyBox " KB_FW_VERSION "\n"
+        "Runs on the FoloToy AI Passport.\n"
+        "# Inside\n"
+        "- ESP32-C3 chip, 8 MB storage\n"
+        "- 2.4 GHz Wi-Fi and Bluetooth LE\n"
+        "- 240 x 320 screen, 3 buttons\n"
+        "- Microphone and speaker\n"
+        "# Your keys\n"
+        "They are stored encrypted on the badge. The key to them is on the badge as well, so anyone who takes it apart could read them. Treat it like a house key.\n"
+        "# Buttons\n"
+        "- UP and DOWN on the home screen: flip the faces\n"
+        "- Hold OK there: speak\n"
+        "- Hold OK on other pages: back\n"
+        "- Hold OK for 5 seconds: restart, except while you speak",
+        "KeyBox " KB_FW_VERSION "\n"
+        "运行在 FoloToy AI Passport 上。\n"
+        "# 硬件\n"
+        "- ESP32-C3 芯片，8 MB 存储\n"
+        "- 2.4 GHz Wi-Fi 和低功耗蓝牙\n"
+        "- 240 x 320 屏幕，3 个按键\n"
+        "- 麦克风和扬声器\n"
+        "# 你的密钥\n"
+        "密钥加密保存在胸牌里，但解密用的钥匙也在胸牌里，拆机的人有可能读出来。请像家门钥匙一样保管。\n"
+        "# 按键\n"
+        "- 主屏的上下键：翻页\n"
+        "- 在主屏长按确定键：说话\n"
+        "- 在其他页面长按确定键：返回\n"
+        "- 长按确定键 5 秒：重新启动，说话时除外",
+    },
+    [DOC_USB_RECOVERY] = {
+        "# Something is stuck?\n"
+        "Hold OK for 5 seconds. The badge restarts and keeps your data.\n"
+        "# Typing over USB\n"
+        "$ keybox hub\n"
+        "Plug the badge into the Mac. No Bluetooth needed.\n"
+        "# Original firmware\n"
+        "It is still on the badge. Settings, Original firmware, or:\n"
+        "$ keybox stock --yes\n"
+        "# Back to KeyBox\n"
+        "Plug the badge into the Mac and run:\n"
+        "$ keybox toolbox",
+        "# 卡住了？\n"
+        "长按确定键 5 秒，胸牌会重新启动，数据不会丢失。\n"
+        "# 通过 USB 输入\n"
+        "$ keybox hub\n"
+        "用数据线连接 Mac 就能用，不需要蓝牙。\n"
+        "# 原厂系统\n"
+        "原厂系统还在胸牌里。选“设置”里的“恢复原厂系统”，或运行：\n"
+        "$ keybox stock --yes\n"
+        "# 回到 KeyBox\n"
+        "用数据线连接 Mac，然后运行：\n"
+        "$ keybox toolbox",
+    },
+    [DOC_HUB] = {
+        "Your Mac tells the badge what your coding agents do, types what you say, and sends the day's plan.\n"
+        "# Once, with the badge plugged in\n"
+        "$ keybox link-mac\n"
+        "# Then keep this running\n"
+        "$ keybox hub\n"
+        "By cable it works at once. Without a cable, turn on Wi-Fi on the badge: both must be on the same network.\n"
+        "# Start it by itself at login\n"
+        "$ keybox hub-install\n"
+        "# Calendar and weather\n"
+        "$ keybox hub-set --calendar on\n"
+        "$ keybox hub-set --city London\n"
+        "# Privacy\n"
+        "Speech is written down on your Mac, not in the cloud. The Wi-Fi link is encrypted.",
+        "Mac 会告诉胸牌：编程 Agent 在做什么。它还能把你说的话打成字，并送来当天的日程。\n"
+        "# 首次设置（插上数据线）\n"
+        "$ keybox link-mac\n"
+        "# 之后让它一直运行\n"
+        "$ keybox hub\n"
+        "插着数据线马上就能用。不插线时，先在胸牌上打开 Wi-Fi，两边要连同一个网络。\n"
+        "# 登录后自动启动\n"
+        "$ keybox hub-install\n"
+        "# 日历和天气\n"
+        "$ keybox hub-set --calendar on\n"
+        "$ keybox hub-set --city Shanghai\n"
+        "# 隐私\n"
+        "语音在你的 Mac 上转成文字，不上传。Wi-Fi 连接是加密的。",
+    },
+    [DOC_PASS] = {
+        "Your name, one line about you, and a code people can scan.\n"
+        "# Fill it in from the Mac\n"
+        "$ keybox pass --name \"Sam Lee\" --line \"Builds things\" --link https://example.com\n"
+        "Leave out the link and only your name shows.\n"
+        "# Or from your phone\n"
+        "Open the badge's web page and choose Pass.",
+        "你的名字、一句话介绍，再加一个别人能扫的二维码。\n"
+        "# 在 Mac 上填写\n"
+        "$ keybox pass --name \"林山\" --line \"做点东西\" --link https://example.com\n"
+        "不填链接就只显示名字。\n"
+        "# 用手机填写\n"
+        "打开胸牌的网页，选择“名片”。",
+    },
+};
+
+const char *ui_help_doc(int id) {
+    if (id < DOC_PAIRING || id > DOC_PASS || !DOCS[id].en) id = DOC_PAIRING;
+    return tr(DOCS[id]);
+}

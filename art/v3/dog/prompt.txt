@@ -1,0 +1,17 @@
+Using your built-in image generation, generate ONE landscape image, 1536x1024: a pose sheet for a 1-bit handheld game screen.
+The attached image is the character: a Siberian husky, a real dog with real proportions, black and white face mask, pale eyes, thick fur, big red over-ear headphones around the neck. Every pose is this same dog, in exactly this drawing style, line weight and pixel size.
+Layout: exactly 3 columns by 3 rows, 9 equal cells, no lines or gaps between the cells, a flat black margin of at least 24 image pixels on every side of every cell so that nothing touches a neighbour. In every cell the dog is large and fills the height of the cell. Every drawing stands on the same height, about 20 image pixels above the lower edge of its cell, with a straight cut or resting on the ground there. No ground line, no floor, no furniture unless named.
+The 9 poses:
+1. AT WORK: side view facing right, sitting on the left two thirds of the cell, head and chest and both front paws on a keyboard; in front of it on the right an old chunky computer monitor seen flat from the front, thick white outline, its screen a completely EMPTY flat black rectangle, about 200 image pixels wide and 150 high.
+2. NEEDS YOU: head and chest, seen straight from the front, perfectly symmetrical, both ears straight up, both pale eyes wide open looking directly at the viewer, mouth closed. Centred.
+3. DONE: head and chest, seen straight from the front, happy, mouth open in a dog smile, tongue out, eyes open. Centred.
+4. ASLEEP: whole body curled up in a ball lying on the ground, wide and low, nose under the bushy tail, eyes closed, headphones still around the neck. Centred, fills the width.
+5. WAITING: lying flat facing right, chin on its two front paws, bored eyes looking ahead, body running out to the left. The right third of the cell is completely EMPTY black.
+6. UNPLUGGED: head and chest, three-quarter view facing right, holding the end of a thick cable with a large plug crosswise in its mouth, the cable hangs down in a simple curve, puzzled look, one ear bent.
+7. AT WORK, other view: seen straight from the front behind an open laptop, only the back of the laptop lid (plain black with a thick white outline) and above it the upper half of the face, both eyes looking down at the laptop, both ears up. Centred.
+8. ASLEEP, other view: lying on its side, head on the ground to the left, facing the viewer, eyes closed, wide and low.
+9. LISTENING: head and chest, three-quarter view facing right, wearing the red headphones ON its ears, head slightly tilted, eyes half closed, content.
+Style: strict pixel art on a coarse pixel grid: every art-pixel is a square of exactly 4x4 image pixels, so a cell is 128 art-pixels wide. Crisp squares, no anti-aliasing, no gradients. ONLY pure black #000000, pure white #FFFFFF and signal red #F02814 (headphones only). Large calm areas of solid white and solid black; very little dither, only where the fur is in shadow. Clean outline.
+No text, no letters, no numbers, no border, no frame around cells.
+
+Save it as ./NAME.png in the current folder and do nothing else.
