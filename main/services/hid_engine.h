@@ -12,6 +12,7 @@ extern "C" {
 #define KB_MOUSE_MIDDLE 4
 
 void hid_engine_note_usb_bridge(void);
+void hid_engine_forget_usb_bridge(void);
 bool hid_engine_usb_bridge_active(void);
 
 // Call periodically (~10-20 ms) from non-LVGL main task

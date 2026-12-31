@@ -24,7 +24,7 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 
 ## Audio
 
-16 kHz mono, µ-law (G.711), 8 bits per sample, 320 to 640 samples per message.
+16 kHz mono, µ-law (G.711), 8 bits per sample. Badge to hub: 320 to 640 samples per message. Hub to badge: at most 512, as `A` frames on Wi-Fi and as `voice` messages with `d` on USB. The badge holds 0.77 s, so the hub sends no more than about 0.4 s ahead.
 
 ## Hub to badge
 
@@ -43,10 +43,11 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 | `{"t":"eye","w":96,"h":54,"d","x","y"}` | the assistant works on the Mac's screen: a picture of it, 1 bit per pixel, rows filled up to bytes, highest bit first, base64; `h` ≤ 60. `x`,`y` = where it points, in these pixels, or missing. Without `d` only the point moves |
 | `{"t":"said","ok":true,"how":"may","n","text","cmd"}` | it asks before it runs `cmd` (≤ 230 bytes, never shortened); `text` = what for. No answer in 60 s means no |
 | `{"t":"said","ok":true,"how":"done","text","page","p"}` | its answer; `page` and `p` only when OK should open a page of the badge |
+| `{"t":"voice","on":true}`, audio, `{"t":"voice","on":false}` | the answer, read out; only after a `rec` with `say`. On USB the audio is `{"t":"voice","d":"base64"}` |
 | `{"t":"said","ok":true,"how":"go","page","p"}` | nothing to read: open this page now |
 | `{"t":"ask","n","a":"names","k":"totp|vault|macro|http|wake"}` | the names of saved entries, never their contents |
 | `{"t":"ask","n","a":"press","k":"http|wake|macro","i"}`, `{…,"k":"keys","spec"}` | press a saved button or a key combination |
-| `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts"}` | start a countdown; change settings |
+| `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts","say"}` | start a countdown; change settings |
 | `{"t":"did","a":"vol_up","ok":true}` | answer to `do`; with `"a":"reply"`, to a `reply` that chose something |
 | `{"t":"speed","st":"run","down","up"}` | a speed test is running, 2 to 3 times a second; Mbit/s of the Mac's connection |
 | `{"t":"speed","st":"done|fail","down","up","ms","mb"}` | the result; `ms` = idle delay, `mb` = roughly how much data it used |
@@ -65,9 +66,10 @@ Order in `list`: ask, work, limit, done, idle; newest first.
 |---|---|
 | `{"t":"hello","fw":"2.0.0","lang":"zh"}` | |
 | `{"t":"get","id"}` | details of one agent; also marks it as seen |
-| `{"t":"rec","on":true,"to":"type|note|ask|reply","n"}` | audio follows; `reply` is for the question `n`; `ask` is for the assistant, and the same as `type` without a key |
+| `{"t":"rec","on":true,"to":"type|note|ask|reply","n","say":true}` | audio follows; `say`: read the answer out; `reply` is for the question `n`; `ask` is for the assistant, and the same as `type` without a key |
 | `{"t":"rec","on":false}` | done speaking: transcribe |
 | `{"t":"rec","on":false,"drop":true}` | forget it; also stops the assistant and the command it runs |
+| `{"t":"hush"}` | stop reading the answer out |
 | `{"t":"may","n","ok","shown"}` | answer to `may`; `shown` is false when the command did not fit the screen |
 | `{"t":"reply","n","i"}` | answer to the question `n` of a session: option `i`, or 1 = allow once and 0 = refuse. Without `i`: send what was just said. The hub takes a yes only for a command that it has shown in full |
 | `{"t":"ans","n","ok","err","l":[[slot,"name"]]}` | answer to `ask`. The badge only does what `ask` says while somebody waits on the talk page |

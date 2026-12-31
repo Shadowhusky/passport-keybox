@@ -356,6 +356,9 @@ static bool find_agent(uint32_t key, link_agent_t *out) {
     return false;
 }
 
+enum { VOICE_H = 62 };                                  // the badge's own voice, over the legend
+static int s_floor = UI_BODY_BOT;                       // text ends here
+
 static int flow(const char *txt, int y, int font, uint32_t col) {
     int step = ui_font(font)->line_height + 3;
     while (*txt) {
@@ -364,7 +367,7 @@ static int flow(const char *txt, int y, int font, uint32_t col) {
         size_t vis = len;
         while (vis && txt[vis - 1] == ' ') vis--;
         ui_utf8_copy(buf, vis + 1 < sizeof(buf) ? vis + 1 : sizeof(buf), txt);
-        if (y >= UI_BODY_TOP - 2 && y + step <= UI_BODY_BOT + 2 && y <= s_reveal_y) ui_text(buf, 18, y, 206, AL_LEFT, col, font);
+        if (y >= UI_BODY_TOP - 2 && y + step <= s_floor + 2 && y <= s_reveal_y) ui_text(buf, 18, y, 206, AL_LEFT, col, font);
         txt += len;
         while (*txt == ' ' || *txt == '\n') txt++;
         y += step;
@@ -376,7 +379,7 @@ static int flow(const char *txt, int y, int font, uint32_t col) {
 static void reveal(uint32_t since, uint32_t now) { s_reveal_y = now - since < 400u ? UI_BODY_TOP + (int)(now - since) * 3 / 4 : 10000; }
 
 static void scroll_legend(const char *ok) {
-    int view = UI_BODY_BOT - UI_BODY_TOP;
+    int view = s_floor - UI_BODY_TOP;
     if (s_height <= view) { ui_legend_tap("", ok, ""); return; }
     int thumb = view * view / s_height;
     ui_rect(231, UI_BODY_TOP, 4, view, C_PANEL2, 0);
@@ -445,7 +448,7 @@ static void draw_agent(uint32_t now) {
 }
 
 static void agent_scroll(int by) {
-    int room = s_height - (UI_BODY_BOT - UI_BODY_TOP);
+    int room = s_height - (s_floor - UI_BODY_TOP);
     s_scroll += by;
     if (s_scroll > room) s_scroll = room;
     if (s_scroll < 0) s_scroll = 0;
@@ -657,12 +660,22 @@ static void draw_may(uint32_t now) {
 
 static void draw_answer(uint32_t now) {
     if (!ui_begin(ui_caps(T("Answer", "回答")))) { s_draw_now = true; return; }
+    bool aloud = audio_kit_saying();
+    s_floor = aloud ? UI_BODY_BOT - VOICE_H : UI_BODY_BOT;
+    if (!aloud) agent_scroll(0);                        // the page has just become longer
     int y = UI_BODY_TOP + 2 - ui_glide(&s_shown, s_scroll);
     reveal(s_talk.done_ms, now);
     if (s_talk.said.heard[0]) y = flow(s_talk.said.heard, y, F_XS, C_MUTED) + 8;
     y = flow(s_talk.said.text, y, F_M, C_TEXT);
     s_height = y + s_shown - UI_BODY_TOP;
-    scroll_legend(s_talk.said.page >= 0 ? T("Open", "打开") : T("Close", "关闭"));
+    if (aloud) {
+        uint8_t level[SPEC_BANDS];
+        int free = (UI_BODY_BOT - (y < s_floor ? y : s_floor)) / 2, high = free > 60 ? 30 : free / 2, rows = (free - high) / 6 + 1;
+        audio_kit_spectrum(level);
+        ui_fx(UI_BODY_TOP, UI_BODY_BOT);
+        fx_ridges(UI_BODY_BOT / 2 - 2, rows > 12 ? 12 : rows, high, now, level);
+    }
+    scroll_legend(aloud ? T("Quiet", "别念了") : s_talk.said.page >= 0 ? T("Open", "打开") : T("Close", "关闭"));
     ui_text(T("Hold OK to say more", "按住确定键接着说"), 18, 293, 204, AL_CENTER, C_MUTED, F_XS);
     ui_end();
 }
@@ -716,13 +729,17 @@ static void draw_talk(uint32_t now) {
     const char *why = "", *head = s_talk.state == TALK_ON ? BIG("Listening", "在听") : s_talk.sending ? BIG("Sending", "正在发送") : s_talk.state == TALK_WAIT ? BIG("Writing", "转成文字") : BIG("Wait", "稍等");
     bool failed = s_talk.state == TALK_FAIL, silent = failed && strcmp(s_talk.said.how, "silence") == 0;
     if (failed) head = what_failed(s_talk.said.how, &why);
-    if (s_talk.state == TALK_ON) audio_kit_mic_bands(heard);
-    else if (s_talk.state == TALK_WAIT) thinking(heard, now);
+    bool listens = s_talk.state <= TALK_ON;
+    if (s_talk.state == TALK_WAIT) thinking(heard, now);
     for (int i = 0; i < 10; i++) band[i] += (heard[i] - band[i]) * 3 / 5;
 
     if (!ui_begin_bare()) { s_draw_now = true; return; }
     ui_fx(0, 200);
-    if (failed && !silent) fx_dog(SP_OFFLINE, now, 88, 0);
+    if (listens) {
+        uint8_t level[SPEC_BANDS];
+        audio_kit_spectrum(level);
+        fx_ridges(93, 14, 38, now, level);
+    } else if (failed && !silent) fx_dog(SP_OFFLINE, now, 88, 0);
     else fx_sphere(60, failed ? 46 : 50, failed ? 36 : 43, silent ? 0 : now, band);
     int cy = failed ? 203 : 218;
     ui_head_mid(ui_caps(head), cy, 208, failed ? C_HOT : C_TEXT);
@@ -854,10 +871,13 @@ void face_live_enter(int page, int param) {
         s_talk.said.page = -1;
         s_scroll = s_height = s_shown = 0;
         s_talk.since = now;
+        fx_ridges_start();
+        s_floor = UI_BODY_BOT;
         if (!(param & TALK_MORE)) link_eye_forget();
         s_talk.eyes = link_eye(NULL);
         s_talk.seq = link_said(NULL);
-        if (link_kind() == LINK_NONE || !link_talk_start(s_talk.reply ? TALK_TO_REPLY : s_talk.ask ? TALK_TO_ASK : s_talk.note ? TALK_TO_NOTE : TALK_TO_TYPE, s_talk.reply)) talk_fail("link");
+        if (link_kind() == LINK_NONE || !link_talk_start(s_talk.reply ? TALK_TO_REPLY : s_talk.ask ? TALK_TO_ASK : s_talk.note ? TALK_TO_NOTE : TALK_TO_TYPE, s_talk.reply,
+                                                              s_talk.ask && store_say() && store_volume())) talk_fail("link");
         else audio_kit_mic_open();
     } else if (page == PG_ALERT) s_slide = 150;
     draw(now);
@@ -868,7 +888,7 @@ void face_live_leave(void) {
     s_page = 0;
     if (page == PG_TALK && s_talk.state <= TALK_ON) talk_finish(true);
     else if (page == PG_TALK && s_talk.state <= TALK_MAY) (void)link_talk_stop(true);
-    if (page == PG_TALK) link_eye_forget();
+    if (page == PG_TALK) { link_eye_forget(); link_voice_stop(); s_floor = UI_BODY_BOT; }
     if (page == PG_PASS) ui_qr_hide();
 }
 
@@ -941,8 +961,11 @@ void face_live_key(int kind, int btn) {
             s_talk.state = TALK_WAIT;
             s_talk.since = s_talk.news_ms = clock_ms();
             if (!link_reply_spoken(s_talk.reply)) talk_fail("link");
-        } else if ((s_talk.state == TALK_DONE || s_talk.state == TALK_CHECK) && btn != KB_BTN_OK && s_height > UI_BODY_BOT - UI_BODY_TOP) {
+        } else if ((s_talk.state == TALK_DONE || s_talk.state == TALK_CHECK) && btn != KB_BTN_OK && s_height > s_floor - UI_BODY_TOP) {
             agent_scroll(btn == KB_BTN_UP ? -72 : 72);
+            s_talk.since = clock_ms();
+        } else if (s_talk.state == TALK_DONE && btn == KB_BTN_OK && audio_kit_saying()) {
+            link_voice_stop();
             s_talk.since = clock_ms();
         } else if (s_talk.state == TALK_DONE && btn == KB_BTN_OK && s_talk.said.page >= 0) {
             talk_open_page();
@@ -987,7 +1010,8 @@ void face_live_tick(uint32_t now) {
                 talk_fail("failed");
             }
         } else if (s_talk.state == TALK_CHECK && now - s_talk.since > 120000u) { ui_go_back(); return;
-        } else if (s_talk.state >= TALK_DONE && now - s_talk.since > (s_talk.ask && s_talk.state == TALK_DONE ? 60000u : 9000u)) { ui_go_back(); return; }
+        } else if (audio_kit_saying()) s_talk.since = now;
+        else if (s_talk.state >= TALK_DONE && now - s_talk.since > (s_talk.ask && s_talk.state == TALK_DONE ? 60000u : 9000u)) { ui_go_back(); return; }
     }
     uint32_t every = ui_is_dimmed() ? 1000u : 40u;
     if (s_page && s_page != PG_PASS && (s_draw_now || now - s_draw_ms >= every)) draw(now);

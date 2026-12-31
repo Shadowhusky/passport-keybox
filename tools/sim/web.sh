@@ -8,7 +8,7 @@ docker run --rm -v "$PWD":/src -w /src emscripten/emsdk:4.0.15 bash -c '
   LV=managed_components/lvgl__lvgl
   F="-O2 -w -DLV_CONF_INCLUDE_SIMPLE -Itools/sim/stubs -I$LV -I$LV/src -Imain -Imain/ui -Imain/core -Imain/services -Icomponents/bsp/include"
   export F LV
-  { find $LV/src main/ui -name "*.c" ! -name ui_kit.c ! -name assistant.c; ls main/core/{totp,hid_defs,crypto_hash,rec_fmt}.c tools/sim/web.c; } > build-host/web/sources.txt
+  { find $LV/src main/ui -name "*.c" ! -name ui_kit.c ! -name assistant.c; ls main/core/{totp,hid_defs,crypto_hash,rec_fmt,spectrum}.c tools/sim/web.c; } > build-host/web/sources.txt
   # LVGL stays compiled; ours is quick and its headers change.
   xargs -P 8 -I{} bash -c "o=build-host/web/\$(echo {} | tr / _).o; case {} in \$LV/*) [ \$o -nt {} ] && exit 0;; esac; emcc \$F -c {} -o \$o" < build-host/web/sources.txt
   sed "s|/|_|g; s|^|build-host/web/|; s|\$|.o|" build-host/web/sources.txt > build-host/web/objs.txt

@@ -7,7 +7,7 @@ static int64_t s_epoch;
 #include "sim.c"
 
 static uint8_t s_rgba[SCREEN_W * SCREEN_H * 4];
-static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_mic, s_busy_ms, s_asleep;
+static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_busy_ms, s_asleep;
 
 int audio_kit_beep(int f, int d) { printf("  beep %d %d\n", f, d); s_busy_ms = d; return 1; }
 int audio_kit_chime(int k) { printf("  chime %d\n", k); s_busy_ms = 300; return 1; }
@@ -15,18 +15,6 @@ int audio_kit_morse_start(const char *t, int w) { printf("  morse %d %s\n", w, t
 void audio_kit_morse_stop(void) { printf("  quiet\n"); }
 bool audio_kit_is_busy(void) { return s_busy_ms > 0; }
 int audio_kit_morse_progress(char *o, size_t n) { if (n) o[0] = 0; return 0; }
-void audio_kit_mic_open(void) { s_mic = 1; }
-void audio_kit_mic_close(void) { s_mic = 0; }
-bool audio_kit_mic_running(void) { return s_mic; }
-void audio_kit_mic_bands(int o[10]) {
-    static int v[10] = { 62, 81, 74, 55, 43, 48, 31, 22, 14, 8 };
-    static const int base[10] = { 62, 78, 74, 55, 43, 48, 31, 22, 14, 8 };
-    for (int i = 0; i < 10; i++) {
-        v[i] += (base[i] - v[i]) / 4 + (int)(esp_random() % 21) - 10;
-        o[i] = v[i] = v[i] < 2 ? 2 : (v[i] > 98 ? 98 : v[i]);
-    }
-}
-
 EMSCRIPTEN_KEEPALIVE uint8_t *web_init(int lang, double epoch, int tz_min) {
     s_epoch = (int64_t)epoch - s_us / 1000000;
     s_lang_v = lang;

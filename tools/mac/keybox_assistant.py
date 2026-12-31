@@ -109,8 +109,9 @@ TOOLS = [
     tool("save_note", "Adds a line to the owner's notes.", {"text": text("The note")}),
     tool("coding_agents", "What the Claude Code and Codex sessions on this Mac are doing, with their last words.", {}),
     tool("badge_settings", "Changes settings of the badge.", {},
-         {"brightness": {"type": "integer", "description": "5 to 100"}, "volume": {"type": "integer", "description": "0 to 100, only for the badge's own beeps"},
-          "language": {"type": "string", "enum": ["en", "zh"]}, "agent_alerts": {"type": "string", "enum": ["all", "questions", "off"]}}),
+         {"brightness": {"type": "integer", "description": "5 to 100"}, "volume": {"type": "integer", "description": "0 to 100, of the badge's own beeps and voice"},
+          "language": {"type": "string", "enum": ["en", "zh"]}, "agent_alerts": {"type": "string", "enum": ["all", "questions", "off"]},
+          "speak_answers": {"type": "boolean", "description": "Whether the badge reads your answers out"}}),
     tool("look_at_display", "Takes the screenshot of another display, when the Mac has several. Later points are pixels of that picture.", {"display": {"type": "integer", "description": "From 1"}}),
     tool("point_out", "Draws a ring with a short label on the Mac's screen for some seconds, to show the owner where something is.",
          {"x": {"type": "integer"}, "y": {"type": "integer"}, "label": text("At most five words, in the owner's language")}),
@@ -568,6 +569,8 @@ class Assistant:
         wanted = {short: given[name] for short, name in (("bl", "brightness"), ("vol", "volume"), ("lang", "language")) if name in given}
         if "agent_alerts" in given:
             wanted["alerts"] = ["all", "questions", "off"].index(given["agent_alerts"])
+        if "speak_answers" in given:
+            wanted["say"] = int(given["speak_answers"])
         if not wanted:
             return "Nothing to change.", False
         return self.hub.badge_do({"a": "set", **wanted})

@@ -55,7 +55,7 @@ typedef struct {
 } link_said_t;
 enum { LINK_EYE_BYTES = 720 };
 typedef struct { int w, h, x, y; uint32_t picture; } link_eye_t;   // x, y: where it points, -1 = nowhere; picture: grows with every new one
-typedef struct { int n, i, bl, vol, alerts; char what[8], kind[8], lang[4], spec[48]; } link_order_t;   // the assistant wants something of the badge
+typedef struct { int n, i, bl, vol, alerts, say; char what[8], kind[8], lang[4], spec[48]; } link_order_t;   // the assistant wants something of the badge
 
 void link_init(void);
 void link_note_usb(void);                         // a ping arrived over USB
@@ -77,7 +77,7 @@ void link_eye_forget(void);
 
 bool link_ask_detail(const char *id);
 enum { TALK_TO_TYPE, TALK_TO_NOTE, TALK_TO_ASK, TALK_TO_REPLY };
-bool link_talk_start(int purpose, int question);  // the question only for TALK_TO_REPLY
+bool link_talk_start(int purpose, int question, bool say);   // the question only for TALK_TO_REPLY; say: the answer aloud
 bool link_reply(int question, int choice);        // an option, or 1 = yes and 0 = no
 bool link_reply_spoken(int question);             // what was just said
 uint32_t link_replied(bool *ok);                  // whether the last choice reached the session
@@ -87,6 +87,8 @@ uint32_t link_order(link_order_t *out);
 bool link_answer(int order, bool ok, const char *err, struct cJSON *names);   // frees `names`
 void link_talk_audio(const int16_t *pcm, int samples);   // audio task only
 bool link_talk_stop(bool drop);
+int  link_voice_take(int16_t *pcm, int want);     // audio task only: 0 = none yet, -1 = over
+void link_voice_stop(void);                       // no word more, now or later
 bool link_mac_action(const char *action);
 uint32_t link_did(bool *ok);                       // whether the last action worked
 bool link_tool(const char *tool);                  // "speed", "stop", "clip", "stats"

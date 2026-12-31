@@ -10,6 +10,7 @@
 #include "app_kb.h"
 #include "mac_link.h"
 #include "hid_defs.h"
+#include <math.h>
 #include <stdlib.h>
 #include <sys/time.h>
 
@@ -98,6 +99,8 @@ int store_wol_read(int i, char *l, size_t n, uint8_t m[6]) {
     return 1;
 }
 
+static int s_say_on = 1;
+int store_say(void) { return s_say_on; }             void store_set_say(int v) { s_say_on = v; }
 int store_alerts(void) { return s_alerts; }          void store_set_alerts(int v) { s_alerts = v; }
 static char s_pass_name[44] = "Sam Lee";
 void store_pass(char *n, size_t nc, char *l, size_t lc, char *k, size_t kc) {
@@ -212,8 +215,9 @@ static void sim_eye(int kind, int x, int y) {
 }
 uint32_t link_said(link_said_t *o) { if (o) *o = s_sim_said; return s_said_n; }
 bool link_ask_detail(const char *id) { printf("  link get %s\n", id); s_detail_n++; return true; }
-bool link_talk_start(int to, int n) { printf("  link talk to=%d n=%d\n", to, n); s_talk_on = 1 + to; return s_mac != LINK_NONE; }
+bool link_talk_start(int to, int n, bool say) { printf("  link talk to=%d n=%d%s\n", to, n, say ? " aloud" : ""); s_talk_on = 1 + to; return s_mac != LINK_NONE; }
 bool link_talk_stop(bool drop) { printf("  link talk stop drop=%d\n", drop); if (drop) s_talk_on = 0; else s_talk_end = 1; return s_mac != LINK_NONE; }
+void link_voice_stop(void) { if (audio_kit_saying()) printf("  link hush\n"); audio_kit_say_stop(); }
 static int s_replies;
 static bool s_too_late;
 uint32_t link_did(bool *ok) { if (ok) *ok = true; return 0; }
@@ -368,7 +372,40 @@ int hid_engine_run_macro_spec(const char *s) { return said(s); }
 void hid_engine_mouse_step(int8_t x, int8_t y, int8_t w) { char b[40]; snprintf(b, sizeof(b), "mouse %d %d %d", x, y, w); said(b); }
 void hid_engine_mouse_click(uint8_t b) { char t[40]; snprintf(t, sizeof(t), "click %d", b); said(t); }
 
-static int s_mic;
+static int s_mic, s_say, s_quiet;
+static FILE *s_heard;                           // 16 kHz mono s16, instead of the made-up voice
+static spectrum_t s_spec;
+// Syllables of a made-up voice, as soft as the badge's microphone hears a real one, in a room that is never quite silent.
+static int16_t sim_voice(void) {
+    static uint32_t n;
+    static double turn;
+    double t = n++ / 16000.0, beat = t * 4.3, in = beat - floor(beat), v = 0;
+    uint32_t k = fx_hash((uint32_t)beat);
+    bool pause = (uint32_t)beat % 9u > 6u || s_quiet;
+    double f0 = 125 + (k & 63) + 25 * in, f1 = 300 + (k >> 6 & 511), f2 = 900 + (k >> 15 & 1023) + 400 * in, loud = pause ? 0 : pow(sin(3.14159 * in), 0.6);
+    turn += f0 / 16000;
+    for (int h = 1; h * f0 < 5200; h++) {
+        double f = h * f0, a = 1 / (1 + pow((f - f1) / 110, 2)) + 0.5 / (1 + pow((f - f2) / 160, 2)) + 0.2 / (1 + pow((f - 2900) / 260, 2)) + 0.01;
+        v += a * sin(6.283185 * h * turn);
+    }
+    double hiss = ((double)(fx_hash(n) & 1023) / 512 - 1), s = (k >> 28 < 5u && in < 0.3 && !pause) ? hiss * 0.5 : 0;
+    return (int16_t)((v * loud + s) * 420 + hiss * 14);
+}
+static void sim_sound(int ms) {
+    if (!s_mic && !s_say) return;
+    for (int i = 0; i < ms * 16; i++) {
+        int16_t v = sim_voice();
+        if (s_heard && fread(&v, 2, 1, s_heard) != 1) v = (int16_t)(v / 60);
+        (void)spectrum_feed(&s_spec, &v, 1);
+    }
+}
+void audio_kit_spectrum(uint8_t o[SPEC_BANDS]) { memcpy(o, s_spec.level, SPEC_BANDS); }
+void audio_kit_mic_open(void) { s_mic = 1; s_say = 0; spectrum_start(&s_spec); }
+void audio_kit_mic_close(void) { s_mic = 0; }
+bool audio_kit_mic_running(void) { return s_mic; }
+void audio_kit_say(void) { s_say = 1; spectrum_start(&s_spec); }
+void audio_kit_say_stop(void) { s_say = 0; }
+bool audio_kit_saying(void) { return s_say; }
 #ifndef SIM_WEB
 int audio_kit_beep(int f, int d) { (void)f; (void)d; return 1; }
 int audio_kit_chime(int k) { printf("  chime %d\n", k); return 1; }
@@ -376,10 +413,6 @@ int audio_kit_morse_start(const char *t, int w) { printf("  morse %s %d\n", t, w
 void audio_kit_morse_stop(void) {}
 bool audio_kit_is_busy(void) { return false; }
 int audio_kit_morse_progress(char *o, size_t n) { if (n) o[0] = 0; return 0; }
-void audio_kit_mic_open(void) { s_mic = 1; }
-void audio_kit_mic_close(void) { s_mic = 0; }
-bool audio_kit_mic_running(void) { return s_mic; }
-void audio_kit_mic_bands(int o[10]) { static const int v[10] = { 62, 81, 74, 55, 43, 48, 31, 22, 14, 8 }; memcpy(o, v, sizeof(v)); }
 #endif
 
 bool net_web_running(void) { return s_web || radio_wifi_connected(); }
@@ -461,6 +494,7 @@ static void run(int ms) {
         s_us += step * 1000;
         ms -= step;
         feed_scan();
+        sim_sound(step);
         ui_tick(tick());
         lv_timer_handler();
         film_frame();
@@ -491,12 +525,12 @@ static void shot(const char *name) {
 }
 
 static char s_film[100];
-static int s_film_n;
+static int s_film_n, s_film_us = 60000;
 static int64_t s_film_next;
 
 static void film_frame(void) {
     if (!s_film[0] || s_us < s_film_next) return;
-    s_film_next = s_us + 60000;
+    s_film_next = s_us + s_film_us;
     char name[120];
     snprintf(name, sizeof(name), "%s-%04d", s_film, s_film_n++);
     lv_refr_now(NULL);
@@ -524,6 +558,10 @@ int main(int argc, char **argv) {
         if (sscanf(line, "shot %199s", a) == 1) shot(a);
         else if (sscanf(line, "wait %d", &x) == 1) run(x);
         else if (sscanf(line, "film %99s", s_film) == 1) { s_film_n = 0; s_film_next = 0; }   // a frame every 60 ms until "cut"
+        else if (sscanf(line, "hear %199s", a) == 1) s_heard = fopen(a, "rb");
+        else if (sscanf(line, "pace %d", &x) == 1) s_film_us = x * 1000;
+        else if (sscanf(line, "aloud %d", &x) == 1) { if (x) audio_kit_say(); else audio_kit_say_stop(); }
+        else if (sscanf(line, "quiet %d", &x) == 1) s_quiet = x;
         else if (strncmp(line, "cut", 3) == 0) s_film[0] = 0;
         else if (sscanf(line, "open %d %d", &x, &y) == 2) { g_ui.toast[0] = 0; ui_go_home(); ui_open_from_item(x, y); run(400); }
         else if (sscanf(line, "press %d", &x) == 1) ui_handle_action(KB_ACT_TAP, x);

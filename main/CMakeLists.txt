@@ -5,6 +5,7 @@ idf_component_register(
          "core/totp.c"
          "core/rec_fmt.c"
          "core/crypto_hash.c"
+         "core/spectrum.c"
          "services/store.c"
          "services/hid_engine.c"
          "services/kb_bt.c"

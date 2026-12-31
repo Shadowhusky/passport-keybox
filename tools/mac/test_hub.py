@@ -86,8 +86,18 @@ class Badge:
         n = struct.unpack(">H", self._read(2))[0]
         plain = self.aes.decrypt(self.nonce(1, self.received), self._read(n), None)
         self.received += 1
+        if plain[:1] == b"A":
+            assert 0 < len(plain) - 1 <= 512
+            return {"t": "sound", "d": plain[1:]}
         assert plain[:1] == b"J" and len(plain) - 1 <= 1100, f"{len(plain) - 1} bytes"
         return json.loads(plain[1:])
+
+    def next(self, end: float) -> dict | None:
+        self.sock.settimeout(max(0.01, end - time.monotonic()))
+        try:
+            return self.receive()
+        except TimeoutError:
+            return None
 
     def wait(self, kind: str, fits=lambda m: True, timeout: float = 8.0) -> dict | None:
         """The next message of this kind. Others are kept in `kept`."""
@@ -377,6 +387,7 @@ class UsbBadge:
 
 
 def spoken(folder: Path, voice: str, text: str) -> bytes:
+    folder.mkdir(exist_ok=True)
     path = folder / "clip.wav"
     subprocess.run(["/usr/bin/say", "-v", voice, "-o", str(path), "--data-format=LEI16@16000", text], check=True)
     with wave.open(str(path)) as file:
@@ -563,9 +574,9 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     check("a new key is offered to the badge", hello)
     audio = spoken(home.folder / "clips", "Samantha", "Please make a new file for me.")
 
-    def speak(*script) -> None:
+    def speak(*script, **more) -> None:
         claude.script[:] = script
-        badge.send(t="rec", on=True, to="ask")
+        badge.send(t="rec", on=True, to="ask", **more)
         badge.speak(audio)
         time.sleep(0.3)
         badge.send(t="rec", on=False)
@@ -659,6 +670,37 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     said("done")
     told = claude.asked[-1]["messages"][-1]["content"]
     check("and it knows that when it goes on", "took over" in json.dumps(claude.asked[-1]["messages"][-2]["content"]) and "Please make" in str(told))
+    def voice(seconds: float) -> tuple[list, bytes, float]:
+        """What the badge is told to play: the ons and offs, the sound, and how long it took to come."""
+        turns, sound, first, last, end = [], b"", 0.0, 0.0, time.monotonic() + seconds
+        while time.monotonic() < end and turns[-1:] != [False]:
+            message = badge.next(end)
+            if message and message["t"] == "voice":
+                turns.append(message["on"])
+            elif message and message["t"] == "sound":
+                first, last = first or time.monotonic(), time.monotonic()
+                sound += message["d"]
+        return turns, sound, last - first
+
+    speak([claude.words("There are three files, and the largest one is a film.")], say=True)
+    done = said("done")
+    turns, sound, took = voice(15)
+    seconds = len(sound) / 16000
+    check("the answer is read out, not much faster than it plays", done and turns == [True, False] and 2 < seconds < 8 and seconds - 0.8 < took + 0.1, f"{seconds:.1f} s in {took:.1f} s")
+    check("it is sound, not silence", len(set(sound)) > 100)
+    speak([claude.words("One. " + "This is a long answer that nobody wants to hear to its end. " * 6)], say=True)
+    said("done")
+    badge.wait("sound", timeout=10)
+    badge.send(t="hush")
+    turns, sound, _ = voice(5)
+    check("and it ends when the badge says so", turns == [False] and len(sound) < 16000)
+    speak([claude.words("Nobody hears this.")])
+    said("done")
+    check("without the wish there is no voice", voice(2)[0] == [])
+    speak([claude.call("badge_settings", speak_answers=False)], [claude.words("I am quiet now.")])
+    wish = badge.wait("ask")
+    badge.send(t="ans", n=wish["n"], ok=True, err="")
+    check("the assistant can turn it off", wish["a"] == "set" and wish["say"] == 0 and said("done"))
     speak((401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}))
     check("a refused key is told", said("key"))
     key.unlink()
@@ -913,6 +955,7 @@ def main() -> None:
     if "--vector" in sys.argv:
         show_vector()
         return
+    parts = sys.argv[1:] or ["speech", "replies", "assistant", "rest"]        # each can run in its own process, at the same time
     began = time.monotonic()
     folder = Path(tempfile.mkdtemp(prefix="keybox-hub-test-"))
     home = Home(folder)
@@ -940,13 +983,17 @@ def main() -> None:
     try:
         test_link(run)
         badge = test_agents(run, home)
-        test_speech(run, home, badge)
-        test_harmless()
-        test_replies(run, home, badge)
-        test_settings()
-        test_assistant(run, home, badge)
-        test_tools(run, badge)
-        test_keys(run, badge)
+        if "speech" in parts:
+            test_speech(run, home, badge)
+        if "replies" in parts:
+            test_replies(run, home, badge)
+        if "assistant" in parts:
+            test_assistant(run, home, badge)
+        if "rest" in parts:
+            test_harmless()
+            test_settings()
+            test_tools(run, badge)
+            test_keys(run, badge)
         test_reconnect(run)
         usb = test_usb(run, usb, path)
         run.stop()

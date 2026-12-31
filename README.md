@@ -70,7 +70,7 @@ The original firmware stays. Switch to it in the badge's settings, come back wit
 > [!WARNING]
 > Never run `idf.py flash` on this badge. It overwrites the original firmware. `keybox install` looks at the badge first and refuses if it is laid out in another way.
 
-**Want the voice assistant?** Run `keybox hub-set --ai-key` and paste your Anthropic API key. Without a key, holding OK turns your speech into text, on your Mac.
+**Want the voice assistant?** Run `keybox hub-set --ai-key` and paste your Anthropic API key. Without a key, holding OK turns your speech into text, on your Mac. The badge reads the answers out: `keybox voice install` gives it a natural voice, and Settings turns it off.
 
 ## How it fits together
 

@@ -34,6 +34,7 @@ from keybox_bridge import HID_HELPER, KBHID_LINE, BridgeState, KeyInjector, find
 from keybox_replies import Replies
 from keybox_link import LINK_PORT, TO_BADGE, Cipher, InvalidTag, cut, derive_key, fit, pack, take_frame
 from keybox_speech import Recording, Speech
+from keybox_voice import READY, Voice
 
 HTTP_PORT = 53420
 HANDSHAKE_S = 5.0
@@ -198,6 +199,9 @@ class UsbLink:
             except Exception:
                 pass
 
+    def send_voice(self, data: bytes) -> None:
+        self.send({"t": "voice", "d": base64.b64encode(data).decode("ascii")})
+
     def ping(self) -> None:
         port = self.hub.state.serial
         if port:
@@ -318,11 +322,17 @@ class WifiLink:
         self.last_sent = self.last_got = time.monotonic()
 
     def send(self, message: dict) -> None:
+        self._put(b"J" + pack(message))
+
+    def send_voice(self, data: bytes) -> None:
+        self._put(b"A" + data)
+
+    def _put(self, plain: bytes) -> None:
         with self.writing:
             if not self.is_open:
                 return
             try:
-                self.sock.sendall(self.cipher.seal(b"J" + pack(message)))
+                self.sock.sendall(self.cipher.seal(plain))
                 self.last_sent = time.monotonic()
             except OSError:
                 self.close()
@@ -488,7 +498,9 @@ class Hub:
         self.asked_tools: set[str] = set()
         self.hands = Hands(self)
         self.assistant = Assistant(self.hands)
+        self.voice = Voice(say)
         self.working: Recording | None = None
+        self.spoken: Recording | None = None        # whose answer is read out
         self.recording: tuple[object, Recording] | None = None
         self.recording_lock = threading.Lock()
         self.jobs: queue.Queue = queue.Queue()
@@ -536,6 +548,9 @@ class Hub:
             link.send(fit({"t": "did", "a": cut(action, 20), "ok": bool(ok)}))
         elif kind == "tool":
             self._tool(link, given.get("a"))
+        elif kind == "hush":
+            if self.spoken:
+                self.spoken.stop.set()
         elif kind == "may":
             self.assistant.approve(given)
         elif kind == "ans":
@@ -608,6 +623,9 @@ class Hub:
             if given.get("on"):
                 self.recording = (link, Recording(given["to"] if given.get("to") in ("note", "ask", "reply") else "type"))
                 self.recording[1].number = given.get("n")
+                self.recording[1].say = bool(given.get("say"))
+                if given.get("say") and self.assistant.key:
+                    threading.Thread(target=self.voice.wake, daemon=True).start()
                 return
             whose, recording = self.recording or (None, None)
             if whose is not link:
@@ -683,7 +701,15 @@ class Hub:
         result = (answer.get("how") or answer.get("err")) if answer else "cancelled"
         say(f"Assistant: {recording.seconds:.1f} s of speech, {result}, took {time.monotonic() - began:.1f} s")
         if answer and not recording.stop.is_set():
-            link.send(fit({**answer, "text": cut(answer.get("text", ""), 600, "…")}))
+            text = cut(answer.get("text", ""), 600, "…")
+            self.spoken = recording
+            link.send(fit({**answer, "text": text}))
+            if recording.say and answer.get("how") == "done" and text:
+                threading.Thread(target=self._speak, args=(text, link, recording), daemon=True).start()
+
+    def _speak(self, text: str, link, recording: Recording) -> None:
+        seconds = self.voice.speak(text, link, recording.stop)
+        say(f"Voice: {seconds:.1f} s{', stopped' if recording.stop.is_set() else ''}")
 
     def _check(self, text: str, number) -> dict:
         return {"ok": True, "how": "check", "text": cut(text, 600, "…")} if self.replies.hear(number, text) else {"ok": False, "err": "gone"}
@@ -803,6 +829,7 @@ class Hub:
     def watch_today(self) -> None:
         while not self.state.stop_event.is_set():
             try:
+                self.voice.rest()
                 self.watch_trust()
                 self.today.refresh()
                 message = self.today.message()
@@ -844,6 +871,7 @@ class Hub:
         return {"usb": self.usb.is_up, "usb_link": self.usb.is_linked, "wifi_link": bool(self.wifi), "agents": self.agents.counts(),
                 "can_type": self.state.injector.trusted, "speech_model": model.name if model else None,
                 "assistant": (self.hands.config().get("ai_model") or MODEL) if self.assistant.key else None,
+                "voice": "MOSS-TTS-Nano" if READY.exists() else "macOS",
                 "sees_screen": keybox_eye.allowed()[0] if self.assistant.key else None,
                 "calendar": self.today.message()["cal"], "weather": "wx" in self.today.message(), "weather_error": self.today.weather_error,
                 "city": bool(self.today.config.get("city")), "answers": keybox_settings.is_on()}
@@ -942,6 +970,7 @@ def main() -> None:
             hub.wifi.close()
         hub.state.injector.close()
         hub.speech.close()
+        hub.voice.close()
         say("KeyBox hub stopped")
 
 

@@ -47,6 +47,10 @@ void hid_engine_note_usb_bridge(void) {
     bridge_seen_ms = millis_now();
 }
 
+void hid_engine_forget_usb_bridge(void) {
+    bridge_seen_ms = 0;
+}
+
 bool hid_engine_usb_bridge_active(void) {
     uint32_t b = bridge_seen_ms;
     if (!b) return false;

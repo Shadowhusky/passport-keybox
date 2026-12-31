@@ -127,7 +127,7 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 <div><h3><span class="en">The badge</span><span class="zh">胸牌</span></h3><p><span class="en">A FoloToy AI Passport, TRAE edition. Its original system stays on it, and you can switch back in Settings.</span><span class="zh">FoloToy AI Passport，TRAE 版。原厂系统还留在里面，在设置里可以切回去。</span></p></div>
 <div><h3><span class="en">A Mac</span><span class="zh">一台 Mac</span></h3><p><span class="en">With Apple silicon. It puts KeyBox on the badge, and agents, voice, the calendar and the Mac tools need it. A small program called the hub runs there and talks to the badge by cable or 2.4 GHz Wi-Fi.</span><span class="zh">要 Apple 芯片的。装 KeyBox 要用它，Agent、语音、日程和几个 Mac 工具也靠它。Mac 上运行一个叫 hub 的小程序，通过数据线或 2.4 GHz Wi-Fi 和胸牌通信。</span></p></div>
 <div><h3><span class="en">Or any computer</span><span class="zh">或者任何电脑</span></h3><p><span class="en">Codes, passwords, shortcuts, media keys, slides and the mouse work over Bluetooth, on whatever accepts a Bluetooth keyboard. Bluetooth and Wi-Fi take turns.</span><span class="zh">验证码、密码、快捷键、媒体键、翻页和鼠标走蓝牙，能连蓝牙键盘的设备都能用。蓝牙和 Wi-Fi 只能开一个。</span></p></div>
-<div><h3><span class="en">For the assistant: a key</span><span class="zh">语音助手：API 密钥</span></h3><p><span class="en">Your own Anthropic API key, which you pay for by use, and macOS 26. Without a key, holding OK types what you say.</span><span class="zh">要用你自己的 Anthropic API 密钥，按用量付费，还需要 macOS 26。没有密钥，按住确定键就是说话打字。</span></p></div>
+<div><h3><span class="en">For the assistant: a key</span><span class="zh">语音助手：API 密钥</span></h3><p><span class="en">Your own Anthropic API key, which you pay for by use, and macOS 26. Without a key, holding OK types what you say. The badge reads the answers out, which you can turn off.</span><span class="zh">要用你自己的 Anthropic API 密钥，按用量付费，还需要 macOS 26。没有密钥，按住确定键就是说话打字。回答会由胸牌念出来，可以关掉。</span></p></div>
 </div></div></section>
 
 <section class="band"><div class="in"><div><h2><span class="en">What leaves your Mac</span><span class="zh">哪些内容会传出去</span></h2><img class="dog" style="--n:66" src="art/peek.png" alt="" width="66" height="72"></div>
@@ -149,7 +149,7 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 </ol><p style="margin-top:32px"><a class="go box px" href="https://github.com/Shadowhusky/passport-keybox"><span class="en">Code and README</span><span class="zh">代码和说明</span></a></p></div></div></section>
 </main>
 <footer class="band"><div class="in"><img class="dog" style="--n:112;margin:0" src="art/asleep.png" alt="" width="112" height="65">
-<p><span class="en">KeyBox 3.2.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.2.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
+<p><span class="en">KeyBox 3.3.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.3.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
 <script>
 const film=()=>{const v=document.getElementById('vid'),l=zh?'zh':'en';if(v.dataset.l===l)return;v.dataset.l=l;v.poster=`art/film.${l}.webp`;v.src=`film/keybox-${l}.mp4`;v.setAttribute('aria-label',zh?'KeyBox 短片，39 秒':'KeyBox film, 39 seconds')}
 document.getElementById('vid').onerror=()=>document.getElementById('film').remove()

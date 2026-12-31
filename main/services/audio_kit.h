@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include "spectrum.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,8 +47,13 @@ void audio_kit_mic_close(void);
 // True only while the microphone sampling loop is actively running.
 bool audio_kit_mic_running(void);
 
-// Copies 10 log-scaled, smoothed band values in 0..100 (40 ms refresh cadence).
-void audio_kit_mic_bands(int out10[10]);
+// The spectrum of what is heard or said right now, low to high, 0..100; see core/spectrum.h.
+void audio_kit_spectrum(uint8_t out[SPEC_BANDS]);
+
+// Says what link_voice_take() gives, until that is over or the microphone wants the codec.
+void audio_kit_say(void);
+void audio_kit_say_stop(void);
+bool audio_kit_saying(void);
 
 #ifdef __cplusplus
 }

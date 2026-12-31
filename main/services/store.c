@@ -268,6 +268,8 @@ void store_set_route(int m) {
 }
 int store_lang(void) { acquire(); int v = get_u8("lang", 0); release_kv(); return v == 1 ? 1 : 0; }
 void store_set_lang(int lang) { acquire(); put_u8("lang", lang == 1 ? 1 : 0); release_kv(); }
+int store_say(void) { acquire(); int v = get_u8("say", 1); release_kv(); return v != 0; }
+void store_set_say(int on) { acquire(); put_u8("say", on ? 1 : 0); release_kv(); }
 int store_alerts(void) { acquire(); int v = get_u8("alerts", 0); release_kv(); return v > 2 ? 0 : v; }
 void store_set_alerts(int mode) { acquire(); put_u8("alerts", (uint8_t)mode); release_kv(); }
 int store_last_radio(void) { acquire(); int v = get_u8("radio", 0); release_kv(); return v; }

@@ -1,5 +1,6 @@
 #include "mac_link.h"
 #include "app_kb.h"
+#include "audio_kit.h"
 #include "crypto_hash.h"
 #include "hid_engine.h"
 #include "radio_mgr.h"
@@ -8,6 +9,7 @@
 #include "ui_core.h"
 
 #include "cJSON.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -33,8 +35,11 @@ static const char *TAG = "mac_link";
 
 enum {
     PORT = 53421, FRAME_MAX = 1300, GCM_TAG = 16, HEAD = 3,        // length (2) and type (1) before the body
+    UNPLUGGED_MS = 300,                                             // a busy moment looks like a pulled cable for some ms
+    GREET_MS = 4000,                                                // the hub leaves a hello within 3 s of its own unanswered
     PING_MS = 10000, DEAD_MS = 25000, SPEECH = 512, SPEECH_USB = 320,
     PIECES = 6, PIECE = 2048, RING = PIECES * PIECE,                // 0.77 s of speech; small pieces fit a crowded heap
+    VOICE_LEAD = 4000,                                              // 0.25 s in store before a voice starts, or starts again
     HID_LINES = 24, HID_LINE = 24,
 };
 
@@ -67,7 +72,9 @@ static volatile bool s_usb_ready, s_wifi_ready;                    // the hub ha
 static volatile bool s_token_changed = true;
 static char s_token[136], s_host[40];
 
-static struct { uint8_t *piece[PIECES]; size_t head, tail; bool open, on, ending, drop; } s_mic;   // under s_mux
+typedef struct { uint8_t *piece[PIECES]; size_t head, tail; bool open, ending; } ring_t;
+static struct { ring_t r; bool on, drop; } s_mic;                                   // under s_mux
+static struct { ring_t r; bool wanted, flows; uint32_t since; } s_voice;                            // under s_mux
 static struct { char line[HID_LINES][HID_LINE]; int n; } s_hid;                     // under s_mux
 
 static struct {
@@ -285,10 +292,11 @@ static void take_eye(const cJSON *m) {
 
 static void take_order(const cJSON *m) {
     link_order_t *o = &s_hub.order;
-    *o = (link_order_t){ .n = whole(m, "n"), .i = whole(m, "i"), .bl = -1, .vol = -1, .alerts = -1 };
+    *o = (link_order_t){ .n = whole(m, "n"), .i = whole(m, "i"), .bl = -1, .vol = -1, .alerts = -1, .say = -1 };
     if (cJSON_GetObjectItemCaseSensitive(m, "bl")) o->bl = whole(m, "bl");
     if (cJSON_GetObjectItemCaseSensitive(m, "vol")) o->vol = whole(m, "vol");
     if (cJSON_GetObjectItemCaseSensitive(m, "alerts")) o->alerts = whole(m, "alerts");
+    if (cJSON_GetObjectItemCaseSensitive(m, "say")) o->say = whole(m, "say");
     snprintf(o->what, sizeof(o->what), "%s", text(m, "a"));
     snprintf(o->kind, sizeof(o->kind), "%s", text(m, "k"));
     snprintf(o->lang, sizeof(o->lang), "%s", text(m, "lang"));
@@ -296,8 +304,97 @@ static void take_order(const cJSON *m) {
     s_hub.orders++;
 }
 
+// ---------- sound in store ----------
+
+static uint8_t *ring_at(ring_t *r, size_t pos) { return &r->piece[pos % RING / PIECE][pos % PIECE]; }
+
+static bool ring_pieces(uint8_t *piece[PIECES]) {
+    bool ok = true;
+    for (int i = 0; i < PIECES; i++) ok = (piece[i] = malloc(PIECE)) && ok;
+    if (!ok) for (int i = 0; i < PIECES; i++) free(piece[i]);
+    return ok;
+}
+
+static void ring_close(ring_t *r) {
+    uint8_t *old[PIECES];
+    taskENTER_CRITICAL(&s_mux);
+    memcpy(old, r->piece, sizeof(old));
+    memset(r, 0, sizeof(*r));
+    taskEXIT_CRITICAL(&s_mux);
+    for (int i = 0; i < PIECES; i++) free(old[i]);
+}
+
+static void ring_put(ring_t *r, const uint8_t *in, size_t n) {
+    taskENTER_CRITICAL(&s_mux);
+    if (r->open && !r->ending && r->head - r->tail + n <= RING) {
+        for (size_t i = 0; i < n; i++) *ring_at(r, r->head + i) = in[i];
+        r->head += n;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+static int16_t from_ulaw(uint8_t u) {
+    u = (uint8_t)~u;
+    int v = ((((u & 0x0F) << 3) + 0x84) << (u >> 4 & 7)) - 0x84;
+    return (int16_t)(u & 0x80 ? -v : v);
+}
+
+int link_voice_take(int16_t *pcm, int want) {
+    uint8_t u[160];
+    int n = 0;
+    if (want > (int)sizeof(u)) want = sizeof(u);
+    taskENTER_CRITICAL(&s_mux);
+    ring_t *r = &s_voice.r;
+    int have = (int)(r->head - r->tail);
+    if (have >= VOICE_LEAD || r->ending) s_voice.flows = true;
+    else if (have < want) s_voice.flows = false;
+    if (!r->open || (r->ending && !have)) n = -1;
+    else if (s_voice.flows) {
+        n = have < want ? have : want;
+        for (int i = 0; i < n; i++) u[i] = *ring_at(r, r->tail + (size_t)i);
+        r->tail += (size_t)n;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    for (int i = 0; i < n; i++) pcm[i] = from_ulaw(u[i]);
+    return n;
+}
+
+static void voice_begin(void) {
+    uint8_t *piece[PIECES];
+    if (!s_voice.wanted || s_voice.r.open || s_mic.r.open || !ring_pieces(piece)) return;
+    taskENTER_CRITICAL(&s_mux);
+    memset(&s_voice.r, 0, sizeof(s_voice.r));
+    memcpy(s_voice.r.piece, piece, sizeof(piece));
+    s_voice.flows = false;
+    s_voice.r.open = true;
+    s_voice.since = ms();
+    taskEXIT_CRITICAL(&s_mux);
+    audio_kit_say();
+}
+
+static void take_voice(const cJSON *m) {
+    const char *data = text(m, "d");
+    if (data[0]) {
+        uint8_t u[SPEECH];
+        size_t n = 0;
+        if (mbedtls_base64_decode(u, sizeof(u), &n, (const unsigned char *)data, strlen(data)) == 0) ring_put(&s_voice.r, u, n);
+    } else if (yes(m, "on")) voice_begin();
+    else {
+        taskENTER_CRITICAL(&s_mux);
+        s_voice.r.ending = true;
+        s_voice.wanted = false;
+        taskEXIT_CRITICAL(&s_mux);
+    }
+}
+
+// The pieces go back once the speaker has read the last of them.
+static void step_voice(void) {
+    if (s_voice.r.open && !audio_kit_saying() && ms() - s_voice.since > 200u) ring_close(&s_voice.r);
+}
+
 static void take(const cJSON *m) {
     const char *t = text(m, "t");
+    if (strcmp(t, "voice") == 0) { take_voice(m); return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (strcmp(t, "hello") == 0) take_hello(m);
     else if (strcmp(t, "agents") == 0) take_agents(m);
@@ -324,6 +421,8 @@ static void take(const cJSON *m) {
 
 static void forget_hub(void) {
     if (s_usb_ready || s_wifi_ready) return;
+    s_voice.wanted = false;
+    audio_kit_say_stop();
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_hub.agents = s_hub.working = 0;
     s_hub.has_today = s_hub.can_type = s_hub.can_ask = false;
@@ -438,39 +537,29 @@ static uint8_t ulaw(int16_t v) {
     return (uint8_t)~(sign | (e << 4) | ((s >> (e + 3)) & 0x0F));
 }
 
-static uint8_t *mic_at(size_t pos) { return &s_mic.piece[pos % RING / PIECE][pos % PIECE]; }
-
 static size_t mic_take(uint8_t *out, size_t want, bool *last) {
+    ring_t *r = &s_mic.r;
     size_t n = 0;
     *last = false;
     taskENTER_CRITICAL(&s_mux);
-    if (s_mic.open) {
-        size_t have = s_mic.head - s_mic.tail;
-        if (have >= want || s_mic.ending) {
+    if (r->open) {
+        size_t have = r->head - r->tail;
+        if (have >= want || r->ending) {
             n = have < want ? have : want;
-            for (size_t i = 0; i < n; i++) out[i] = *mic_at(s_mic.tail + i);
-            s_mic.tail += n;
-            *last = s_mic.ending && s_mic.head == s_mic.tail;
+            for (size_t i = 0; i < n; i++) out[i] = *ring_at(r, r->tail + i);
+            r->tail += n;
+            *last = r->ending && r->head == r->tail;
         }
     }
     taskEXIT_CRITICAL(&s_mux);
     return n;
 }
 
-static void mic_free(void) {
-    taskENTER_CRITICAL(&s_mux);
-    uint8_t *old[PIECES];
-    memcpy(old, s_mic.piece, sizeof(old));
-    memset(&s_mic, 0, sizeof(s_mic));
-    taskEXIT_CRITICAL(&s_mux);
-    for (int i = 0; i < PIECES; i++) free(old[i]);
-}
-
 static void flush_mic(void) {
     uint8_t raw[HEAD + SPEECH + GCM_TAG];
     bool last = false;
-    while (s_mic.open && !last) {
-        if (link_kind() == LINK_NONE) { mic_free(); return; }
+    while (s_mic.r.open && !last) {
+        if (link_kind() == LINK_NONE) { s_mic.on = false; ring_close(&s_mic.r); return; }
         bool usb = s_usb_ready, drop = s_mic.drop;
         size_t n = mic_take(raw + HEAD, usb ? SPEECH_USB : SPEECH, &last);
         if (!n && !last) return;
@@ -485,7 +574,7 @@ static void flush_mic(void) {
             }
         }
         if (last) {
-            mic_free();
+            ring_close(&s_mic.r);
             (void)post("{\"t\":\"rec\",\"on\":false%s}", drop ? ",\"drop\":true" : "");
         }
     }
@@ -589,6 +678,7 @@ static bool take_frame(uint8_t *body, size_t n) {
     size_t plain = n - GCM_TAG;
     nonce(iv, 1, s_net.received++);
     if (mbedtls_gcm_auth_decrypt(&s_net.gcm, plain, iv, sizeof(iv), NULL, 0, body + plain, GCM_TAG, body, body) != 0) return false;
+    if (body[0] == 'A') ring_put(&s_voice.r, body + 1, plain - 1);
     if (body[0] != 'J') return true;
     cJSON *m = cJSON_ParseWithLength((const char *)body + 1, plain - 1);
     if (!m) return true;
@@ -628,16 +718,21 @@ static void net_read(int wait_ms) {
 }
 
 static void step_usb(void) {
+    static uint32_t plugged_ms, greeted_ms;
     static bool greeted;
+    uint32_t now = ms();
+    if (usb_serial_jtag_is_connected()) plugged_ms = now;
+    else if (now - plugged_ms > UNPLUGGED_MS) hid_engine_forget_usb_bridge();
     if (!hid_engine_usb_bridge_active()) {
         greeted = false;
         if (s_usb_ready) { s_usb_ready = false; forget_hub(); }
-    } else if (!greeted || s_usb_greet) {
+    } else if (!greeted || s_usb_greet || (!s_usb_ready && now - greeted_ms > GREET_MS)) {
         s_usb_greet = false;
         char h[96];
         hello(h, sizeof(h));
         serial_proto_line("KBHUB ", h, strlen(h));
         greeted = true;
+        greeted_ms = now;
     }
 }
 
@@ -662,6 +757,7 @@ static void link_task(void *arg) {
         }
         flush_hid();
         flush_mic();
+        step_voice();
         if (s_net.fd >= 0) net_read(20);
         else vTaskDelay(pdMS_TO_TICKS(s_usb_ready ? 20 : 100));
     }
@@ -786,20 +882,21 @@ bool link_answer(int order, bool ok, const char *err, cJSON *names) {
     return sent;
 }
 
-bool link_talk_start(int purpose, int question) {
-    if (link_kind() == LINK_NONE || s_mic.open) return false;
+bool link_talk_start(int purpose, int question, bool say) {
+    link_voice_stop();
+    if (link_kind() == LINK_NONE || s_mic.r.open) return false;
     static const char *const to[] = { "type", "note", "ask", "reply" };
     uint8_t *piece[PIECES];
-    bool ok = true;
-    for (int i = 0; i < PIECES; i++) ok = (piece[i] = malloc(PIECE)) && ok;
-    if (!ok || !post("{\"t\":\"rec\",\"on\":true,\"to\":\"%s\",\"n\":%d}", to[purpose], question)) {
+    if (!ring_pieces(piece)) return false;
+    if (!post("{\"t\":\"rec\",\"on\":true,\"to\":\"%s\",\"n\":%d%s}", to[purpose], question, say ? ",\"say\":true" : "")) {
         for (int i = 0; i < PIECES; i++) free(piece[i]);
         return false;
     }
     taskENTER_CRITICAL(&s_mux);
     memset(&s_mic, 0, sizeof(s_mic));
-    memcpy(s_mic.piece, piece, sizeof(piece));
-    s_mic.open = s_mic.on = true;
+    memcpy(s_mic.r.piece, piece, sizeof(piece));
+    s_mic.r.open = s_mic.on = true;
+    s_voice.wanted = say;
     taskEXIT_CRITICAL(&s_mux);
     return true;
 }
@@ -809,22 +906,27 @@ void link_talk_audio(const int16_t *pcm, int samples) {
     uint8_t u[160];
     if (samples > (int)sizeof(u)) samples = sizeof(u);
     for (int i = 0; i < samples; i++) u[i] = ulaw(pcm[i]);
-    taskENTER_CRITICAL(&s_mux);
-    if (s_mic.on && s_mic.head - s_mic.tail + (size_t)samples <= RING) {
-        for (int i = 0; i < samples; i++) *mic_at(s_mic.head + (size_t)i) = u[i];
-        s_mic.head += (size_t)samples;
-    }
-    taskEXIT_CRITICAL(&s_mux);
+    ring_put(&s_mic.r, u, (size_t)samples);
 }
 
 bool link_talk_stop(bool drop) {
     taskENTER_CRITICAL(&s_mux);
     bool was = s_mic.on;
     s_mic.on = false;
-    if (was) { s_mic.ending = true; s_mic.drop = drop; }
+    if (was) { s_mic.r.ending = true; s_mic.drop = drop; }
+    if (drop) s_voice.wanted = false;
     taskEXIT_CRITICAL(&s_mux);
     if (!was && drop) (void)post("{\"t\":\"rec\",\"on\":false,\"drop\":true}");
     return was && link_kind() != LINK_NONE;
+}
+
+void link_voice_stop(void) {
+    bool waits = s_voice.wanted || audio_kit_saying();
+    s_voice.wanted = false;
+    if (!waits) return;
+    audio_kit_say_stop();
+    ring_close(&s_voice.r);                 // now: what is said next needs the memory
+    (void)post("{\"t\":\"hush\"}");
 }
 
 int link_send_hid(const char *line) {

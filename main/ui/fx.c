@@ -157,6 +157,54 @@ void fx_sphere(int cx, int cy, int r, uint32_t ms, const int band[10]) {
     }
 }
 
+static struct { uint8_t past[FX_RIDGES][FX_BANDS], most[FX_BANDS]; uint32_t pushed; } s_ridge;
+
+void fx_ridges_start(void) { memset(&s_ridge, 0, sizeof(s_ridge)); }
+
+// Neighbours melt together, so that a line reads as a hill and not as a comb. Both ends lie flat.
+static void soften(uint8_t out[FX_BANDS], const uint8_t in[FX_BANDS]) {
+    for (int i = 0; i < FX_BANDS; i++) {
+        int l = i ? in[i - 1] : 0, r = i + 1 < FX_BANDS ? in[i + 1] : 0;
+        out[i] = (uint8_t)((l + 2 * in[i] + r) / 4);
+    }
+}
+
+static int ridge_at(const uint8_t *v, int at) {          // at: 0..1024 from end to end
+    int p = at * (FX_BANDS + 1) - 512, i = p >> 10, f = (p & 1023) * 4;
+    int a = i > 0 && i <= FX_BANDS ? v[i - 1] : 0, b = i >= 0 && i < FX_BANDS ? v[i] : 0;
+    return a + (((b - a) * (4096 - fx_cos(f / 2))) >> 13);
+}
+
+void fx_ridges(int base, int rows, int high, uint32_t ms, const uint8_t level[FX_BANDS]) {
+    enum { STEP_MS = 100 };
+    uint8_t now[FX_BANDS];
+    soften(now, level);
+    for (int i = 0; i < FX_BANDS; i++) if (now[i] > s_ridge.most[i]) s_ridge.most[i] = now[i];
+    if (ms - s_ridge.pushed > 2000u) s_ridge.pushed = ms;
+    while (ms - s_ridge.pushed >= STEP_MS) {
+        memmove(s_ridge.past[1], s_ridge.past[0], sizeof(s_ridge.past) - sizeof(s_ridge.past[0]));
+        soften(s_ridge.past[0], s_ridge.most);
+        memcpy(s_ridge.most, now, sizeof(s_ridge.most));
+        s_ridge.pushed += STEP_MS;
+    }
+    int slid = (int)(ms - s_ridge.pushed) * 256 / STEP_MS;
+    for (int r = rows - 1; r >= 0; r--) {
+        const uint8_t *v = r ? s_ridge.past[r - 1] : now;
+        int deep = r ? (r - 1) * 256 + slid : 0, end = rows * 256;                    // 256 to a row
+        int y0 = base - (deep * 7 - deep * deep / (rows * 170)) / 256;
+        int half = 53 - deep * 19 / end, tall = high - high * deep * 3 / (end * 4), last = 0;
+        int c = deep * 5 < end * 2 ? FX_WHITE : FX_GREY;
+        for (int x = -half; x <= half; x++) {
+            int h = ridge_at(v, (x + half) * 512 / half), y = y0 - h * tall / 100;
+            for (int k = y + 1; k <= y0; k++) fx_dot(60 + x, k, FX_NONE);
+            int from = y, to = y;
+            if (x > -half) { if (last < y) from = last + 1; else if (last > y) to = last - 1; }
+            for (int k = from; k <= to; k++) fx_dot(60 + x, k, !r && (y0 - k) * 100 > 48 * tall ? FX_RED : c);
+            last = y;
+        }
+    }
+}
+
 // ---------- the world ----------
 
 static const uint8_t ATAN[33] = { 0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 22, 24, 25, 27, 28, 29, 31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45 };

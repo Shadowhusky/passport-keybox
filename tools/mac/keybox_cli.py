@@ -238,8 +238,9 @@ def hub_status() -> None:
     print(f"Answers:  {'from the badge too' if hub.get('answers') else 'on the Mac only (keybox agents on)'}")
     print(f"Typing:   {'allowed' if hub['can_type'] else 'not allowed (System Settings, Privacy & Security, Accessibility)'}")
     print(f"Speech:   {hub['speech_model'] or 'off, no model found'}")
-    print(f"Voice:    {hub.get('assistant') or 'types what you say, no assistant (keybox hub-set --ai-key)'}")
+    print(f"Assist:   {hub.get('assistant') or 'types what you say, no assistant (keybox hub-set --ai-key)'}")
     if hub.get("assistant"):
+        print(f"Voice:    {hub.get('voice') or 'restart the hub'}{' (a natural one: keybox voice install)' if hub.get('voice') == 'macOS' else ''}")
         print(f"Screen:   {'the assistant can see it' if hub.get('sees_screen') else 'not allowed (System Settings, Privacy & Security, Screen & System Audio Recording)'}")
     print(f"Calendar: {calendar}")
     print(f"Weather:  {weather}")
@@ -462,7 +463,7 @@ def build_command(a: argparse.Namespace) -> dict:
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keybox",
-        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, hub-set, hub-status, hub-install, hub-uninstall, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
+        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, hub-set, hub-status, hub-install, hub-uninstall, voice, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
     )
     p.add_argument("verb", help="Action verb")
     p.add_argument("rest", nargs="*", help="Positional arguments for that verb")
@@ -514,6 +515,10 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         return "done"
     if cmd == "hub-set":
         hub_set(args)
+        return "done"
+    if cmd == "voice":
+        import keybox_voice_install
+        keybox_voice_install.run(args.rest)
         return "done"
     if cmd == "hub-status":
         hub_status()

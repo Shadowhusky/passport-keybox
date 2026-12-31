@@ -18,7 +18,7 @@
 #define SAMPLE_RATE_HZ          16000u
 #define PCM_CHUNK_SAMPLES       240u
 #define MIC_FRAME_SAMPLES       128u
-#define MIC_PUBLISH_MS          40u
+#define SAY_GIVE_UP_MS          5000u
 #define TONE_QUEUE_CAP          32u
 #define MORSE_TEXT_CAP          192u
 #define MORSE_TONE_HZ           740u
@@ -60,11 +60,11 @@ static uint16_t s_morse_len, s_morse_cur;
 static uint32_t s_morse_unit_ms;
 static char s_morse_char;
 static volatile bool s_mic_req, s_mic_running, s_voice_active;
-static int s_bands[10];
+static volatile bool s_say_req;
+static uint8_t s_level[SPEC_BANDS];
 
 static int16_t s_sine[257];
-static float s_hann[MIC_FRAME_SAMPLES];
-static float s_gcoeff[10];
+static spectrum_t s_spectrum;                 // worker only
 
 static void audio_worker_task(void *arg);
 
@@ -113,13 +113,6 @@ static const morse_entry_t k_morse_table[] = {
 static void tables_init_once(void) {
     for (unsigned i = 0; i <= 256; i++) {
         s_sine[i] = (int16_t)(sinf(TWO_PI_F * (float)i / 256.0f) * 32767.0f);
-    }
-    for (unsigned i = 0; i < MIC_FRAME_SAMPLES; i++) {
-        s_hann[i] = 0.5f - 0.5f * cosf(TWO_PI_F * (float)i / (float)(MIC_FRAME_SAMPLES - 1));
-    }
-    for (unsigned b = 0; b < 10; b++) {
-        float f = 90.0f * powf(5700.0f / 90.0f, (float)b / 9.0f);
-        s_gcoeff[b] = 2.0f * cosf(TWO_PI_F * f / (float)SAMPLE_RATE_HZ);
     }
 }
 
@@ -315,7 +308,7 @@ void audio_kit_mic_open(void) {
         s_mic_req = true;
         s_mic_session_seq++;
         if (s_mic_session_seq == 0) s_mic_session_seq = 1;
-        for (int i = 0; i < 10; i++) s_bands[i] = 0;
+        memset(s_level, 0, sizeof(s_level));
         changed = 1;
     }
     taskEXIT_CRITICAL(&s_mux);
@@ -350,14 +343,19 @@ bool audio_kit_mic_running(void) {
     return running;
 }
 
-void audio_kit_mic_bands(int out10[10]) {
-    if (!out10) return;
-    int copy[10];
+void audio_kit_spectrum(uint8_t out[SPEC_BANDS]) {
     taskENTER_CRITICAL(&s_mux);
-    for (int i = 0; i < 10; i++) copy[i] = s_bands[i];
+    memcpy(out, s_level, sizeof(s_level));
     taskEXIT_CRITICAL(&s_mux);
-    memcpy(out10, copy, sizeof(copy));
 }
+
+void audio_kit_say(void) {
+    s_say_req = true;
+    worker_wake();
+}
+
+void audio_kit_say_stop(void) { s_say_req = false; }
+bool audio_kit_saying(void) { return s_say_req; }
 
 static bool play_aborted(uint32_t gen, uint32_t morse_id) {
     bool stop;
@@ -495,30 +493,10 @@ static play_result_t worker_run_morse(uint32_t gen, uint32_t id,
     return result;
 }
 
-static float goertzel_power(const float *frame, unsigned band) {
-    const float coeff = s_gcoeff[band];
-    float s1 = 0.0f, s2 = 0.0f;
-    for (unsigned i = 0; i < MIC_FRAME_SAMPLES; i++) {
-        float s0 = frame[i] + coeff * s1 - s2;
-        s2 = s1;
-        s1 = s0;
-    }
-    float p = s1 * s1 + s2 * s2 - coeff * s1 * s2;
-    return p > 0.0f ? p : 0.0f;
-}
-
-static void clear_bands_locked(void) {
-    for (int i = 0; i < 10; i++) s_bands[i] = 0;
-}
-
-static void mic_publish_smooth(const float smooth[10]) {
-    int values[10];
-    for (int i = 0; i < 10; i++) {
-        int v = (int)(smooth[i] + 0.5f);
-        values[i] = v < 0 ? 0 : (v > 100 ? 100 : v);
-    }
+static void show_sound(const int16_t *pcm, int samples) {
+    if (!spectrum_feed(&s_spectrum, pcm, samples)) return;
     taskENTER_CRITICAL(&s_mux);
-    memcpy(s_bands, values, sizeof(values));
+    memcpy(s_level, s_spectrum.level, sizeof(s_level));
     taskEXIT_CRITICAL(&s_mux);
 }
 
@@ -530,41 +508,19 @@ static bool mic_session_should_run(uint32_t seq) {
     return run;
 }
 
-// One 128-sample Goertzel pass per 40 ms; other 8 ms reads just drain RX keeping DMA realtime.
-static void mic_analyze_128(const int16_t *pcm, float smooth[10]) {
-    float frame[MIC_FRAME_SAMPLES];
-    int32_t sum = 0;
-    for (unsigned i = 0; i < MIC_FRAME_SAMPLES; i++) sum += pcm[i];
-    float mean = (float)sum / (float)MIC_FRAME_SAMPLES;
-    for (unsigned i = 0; i < MIC_FRAME_SAMPLES; i++)
-        frame[i] = ((float)pcm[i] - mean) * s_hann[i];
-
-    for (unsigned b = 0; b < 10; b++) {
-        float amp = sqrtf(goertzel_power(frame, b)) * (4.0f / MIC_FRAME_SAMPLES);
-        float dbfs = 20.0f * log10f(amp + 0.001f) - 90.3094f + (float)b * 1.2f;
-        float target = (dbfs + 60.0f) * (100.0f / 52.0f); // approximately -60..-8 dBFS
-        if (target < 0.0f) target = 0.0f;
-        if (target > 100.0f) target = 100.0f;
-        float alpha = target > smooth[b] ? 0.62f : 0.30f;
-        smooth[b] += alpha * (target - smooth[b]);
-    }
-    mic_publish_smooth(smooth);
-}
-
 static void mic_mark_stopped_after_sleep(uint32_t seq) {
     taskENTER_CRITICAL(&s_mux);
     s_mic_running = false;
     if (s_mic_session_seq == seq) s_mic_req = false;
     if (s_mic_stopped_seq < seq) s_mic_stopped_seq = seq;
-    clear_bands_locked();
+    memset(s_level, 0, sizeof(s_level));
     taskEXIT_CRITICAL(&s_mux);
 }
 
 // WORKER TASK ONLY: starts, samples and leaves microphone mode with BSP asleep.
 static void worker_mic_session(uint32_t seq) {
     int16_t pcm[MIC_FRAME_SAMPLES];
-    float smooth[10] = {0};
-    TickType_t last_pub = xTaskGetTickCount() - pdMS_TO_TICKS(MIC_PUBLISH_MS);
+    spectrum_start(&s_spectrum);
 
     if (!mic_session_should_run(seq)) {
         (void)bsp_audio_sleep();
@@ -591,12 +547,7 @@ static void worker_mic_session(uint32_t seq) {
             break;
         }
         link_talk_audio(pcm, MIC_FRAME_SAMPLES);
-        TickType_t now = xTaskGetTickCount();
-        uint32_t elapsed_ms = (uint32_t)(now - last_pub) * portTICK_PERIOD_MS;
-        if (elapsed_ms >= MIC_PUBLISH_MS) {
-            last_pub = now; // Samples stay transient on this worker's stack only.
-            mic_analyze_128(pcm, smooth);
-        }
+        show_sound(pcm, MIC_FRAME_SAMPLES);
     }
 
     taskENTER_CRITICAL(&s_mux);
@@ -610,6 +561,29 @@ typedef struct {
     bool codec_open;
     bool drain_tail;
 } worker_io_t;
+
+// WORKER TASK ONLY. A gap in the link is filled with silence, so that the codec never runs dry.
+static bool worker_say(worker_io_t *io) {
+    int16_t pcm[MIC_FRAME_SAMPLES];
+    uint32_t quiet = 0;
+    if (!s_say_req) return false;
+    if (!io->codec_open) io->codec_open = worker_codec_open(false);
+    spectrum_start(&s_spectrum);
+    while (io->codec_open && s_say_req && !s_mic_req && quiet < SAY_GIVE_UP_MS * SAMPLE_RATE_HZ / 1000u) {
+        int n = link_voice_take(pcm, MIC_FRAME_SAMPLES);
+        if (n < 0) break;
+        memset(pcm + n, 0, (MIC_FRAME_SAMPLES - (size_t)n) * sizeof(pcm[0]));
+        quiet = n ? 0 : quiet + MIC_FRAME_SAMPLES;
+        show_sound(pcm, MIC_FRAME_SAMPLES);
+        if (bsp_audio_write(pcm, sizeof(pcm)) != ESP_OK) break;
+    }
+    s_say_req = false;
+    taskENTER_CRITICAL(&s_mux);
+    memset(s_level, 0, sizeof(s_level));
+    taskEXIT_CRITICAL(&s_mux);
+    io->drain_tail = true;
+    return true;
+}
 
 // WORKER TASK ONLY: executes at most one Morse run or one queued segment.
 static bool worker_playback_step(worker_io_t *io) {
@@ -663,7 +637,7 @@ static bool worker_playback_step(worker_io_t *io) {
 // WORKER TASK ONLY: drain queued DAC samples only when about to become silent.
 static bool worker_idle_to_sleep(worker_io_t *io) {
     taskENTER_CRITICAL(&s_mux);
-    bool idle = !s_mic_req && !s_mic_running && s_q_count == 0 && s_active_morse_id == 0;
+    bool idle = !s_mic_req && !s_say_req && !s_mic_running && s_q_count == 0 && s_active_morse_id == 0;
     uint32_t gen = s_cancel_gen;
     taskEXIT_CRITICAL(&s_mux);
     if (!idle) return false;
@@ -676,7 +650,7 @@ static bool worker_idle_to_sleep(worker_io_t *io) {
             left_ms -= chunk;
             taskENTER_CRITICAL(&s_mux);
             bool preempted_tail = s_q_count > 0 || s_active_morse_id != 0 ||
-                                  s_mic_req || s_cancel_gen != gen;
+                                  s_mic_req || s_say_req || s_cancel_gen != gen;
             taskEXIT_CRITICAL(&s_mux);
             if (preempted_tail) break;
         }
@@ -684,7 +658,7 @@ static bool worker_idle_to_sleep(worker_io_t *io) {
     io->drain_tail = false;
 
     taskENTER_CRITICAL(&s_mux);
-    bool sleep_now = !s_mic_req && !s_mic_running && s_q_count == 0 && s_active_morse_id == 0;
+    bool sleep_now = !s_mic_req && !s_say_req && !s_mic_running && s_q_count == 0 && s_active_morse_id == 0;
     uint32_t ack_seq = sleep_now ? s_mic_session_seq : 0;
     bool need_suspend = sleep_now && (io->codec_open || s_mic_stopped_seq < ack_seq);
     taskEXIT_CRITICAL(&s_mux);
@@ -726,7 +700,7 @@ static void audio_worker_task(void *arg) {
             continue;
         }
 
-        if (!worker_playback_step(&io) && worker_idle_to_sleep(&io)) {
+        if (!worker_say(&io) && !worker_playback_step(&io) && worker_idle_to_sleep(&io)) {
             (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
         }
     }

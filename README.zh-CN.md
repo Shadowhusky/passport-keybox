@@ -70,7 +70,7 @@ keybox hub
 > [!WARNING]
 > 千万别对这块胸牌运行 `idf.py flash`，它会把原厂系统盖掉。`keybox install` 会先检查胸牌，对不上就不动手。
 
-**想用语音助手？** 运行 `keybox hub-set --ai-key`，填上你自己的 Anthropic API Key。不填也行，按住说话就是语音打字，在 Mac 本地完成。
+**想用语音助手？** 运行 `keybox hub-set --ai-key`，填上你自己的 Anthropic API Key。不填也行，按住说话就是语音打字，在 Mac 本地完成。胸牌会把回答念出来：运行 `keybox voice install` 换上自然的声音，不想听就在设置里关掉。
 
 ## 它们怎么连
 

@@ -31,6 +31,7 @@ enum {
     CODE_MAC_BUTTON,         // index into MAC_ACTIONS
     CODE_LANGUAGE,
     CODE_ALERTS,
+    CODE_SAY,
     CODE_EVENT,              // index into today's events
     CODE_WEATHER,
 };
@@ -281,6 +282,7 @@ static void fill_settings(List *l) {
     add(l, IC_SUN, T("Brightness", "屏幕亮度"), v, IK_OPEN, PG_BRIGHT_SLIDER, 0);
     snprintf(v, sizeof(v), "%d%%", store_volume());
     action_row(l, IC_SPEAKER, T("Volume", "音量"), v, CODE_VOLUME, 0);
+    action_row(l, IC_MIC, T("Speak answers", "念出回答"), store_say() ? T("On", "开") : T("Off", "关"), CODE_SAY, 0);
     action_row(l, IC_BELL, T("Agent alerts", "Agent 提醒"), alerts_name(), CODE_ALERTS, 0);
     sleep_name(store_sleep_sec(), v, sizeof(v));
     action_row(l, IC_MOON, T("Dim after", "自动变暗"), v, CODE_SLEEP, 0);
@@ -492,6 +494,10 @@ void menu_run_action(int code, int arg2) {
         store_set_sleep_sec(next);
         return;
     }
+    case CODE_SAY:
+        store_set_say(!store_say());
+        if (store_say() && !store_volume()) ui_toast(T("The volume is 0", "音量是 0，听不到"), true, now);
+        return;
     case CODE_ALERTS:
         store_set_alerts((store_alerts() + 1) % 3);
         return;

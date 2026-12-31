@@ -68,6 +68,7 @@ static void settings(const link_order_t *o) {
     }
     if (o->vol >= 0) store_set_volume(o->vol);
     if (o->alerts >= 0 && o->alerts <= 2) store_set_alerts(o->alerts);
+    if (o->say >= 0) store_set_say(o->say);
     if (o->lang[0]) ui_set_lang(strcmp(o->lang, "zh") == 0 ? UI_LANG_ZH : UI_LANG_EN);
 }
 

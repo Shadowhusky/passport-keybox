@@ -21,6 +21,7 @@ int  store_sleep_sec(void);    void store_set_sleep_sec(int seconds);  // 0 = ne
 int  store_tz_min(void);       void store_set_tz_min(int minutes_from_utc);
 int  store_route(void);        void store_set_route(int mode);          // 0=Auto, 1=BLE HID only, 2=USB serial bridge
 int  store_lang(void);         void store_set_lang(int lang);         // 0 English, 1 Chinese
+int  store_say(void);          void store_set_say(int on);              // answers spoken aloud
 int  store_alerts(void);       void store_set_alerts(int mode);         // 0 all, 1 questions only, 2 off
 int  store_last_radio(void);   void store_set_last_radio(int kind);     // the badge starts with the radio used last
 void store_pass(char *name, size_t name_cap, char *line, size_t line_cap, char *link, size_t link_cap);

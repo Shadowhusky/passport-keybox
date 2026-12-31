@@ -830,7 +830,10 @@ static void mic_key(int kind, int btn) {
 static void mic_tick(uint32_t now) {
     if (s_mi.frozen || !audio_kit_mic_running() || now - s_mi.poll_ms < 40u) return;
     s_mi.poll_ms = now;
-    audio_kit_mic_bands(s_mi.val);
+    uint8_t level[SPEC_BANDS];
+    audio_kit_spectrum(level);
+    memset(s_mi.val, 0, sizeof(s_mi.val));
+    for (int b = 0; b < SPEC_BANDS; b++) if (level[b] > s_mi.val[b * 10 / SPEC_BANDS]) s_mi.val[b * 10 / SPEC_BANDS] = level[b];
     bool fall = now - s_mi.decay_ms >= 120u;
     if (fall) s_mi.decay_ms = now;
     for (int i = 0; i < 10; i++) {
