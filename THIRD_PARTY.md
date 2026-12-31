@@ -10,7 +10,8 @@
 | [Departure Mono](https://github.com/rektdeckard/departure-mono) | `main/ui/fonts/kb_head_11.c` | OFL 1.1, [text](main/ui/fonts/DepartureMono-LICENSE.txt) |
 | [Phosphor icons](https://github.com/phosphor-icons/web) | `main/ui/fonts/kb_icon_*.c` | MIT, [text](main/ui/fonts/Phosphor-LICENSE.txt) |
 | Sounds in the film: Freesound [658711](https://freesound.org/s/658711/) (tlabrant1), [622060](https://freesound.org/s/622060/) (rydra_wong), [378085](https://freesound.org/s/378085/) (bigmonmulgrew), [380145](https://freesound.org/s/380145/) (yottasounds) | `keybox-*.mp4` in the releases | CC0 |
-| [MOSS-TTS-Nano](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX) and its [audio tokenizer](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX), OpenMOSS team | not in this repository; `keybox voice install` downloads them | Apache 2.0 |
+| [Qwen3-TTS 0.6B CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice), Qwen team | not in this repository; `keybox voice install` downloads it | Apache 2.0 |
+| [qwen3-tts](https://github.com/gabriele-mastrapasqua/qwen3-tts), the engine that runs it, Gabriele Mastrapasqua, with [ingot](https://github.com/mynah-org/ingot) and LZ4 | not in this repository; `keybox voice install` downloads the source and builds it | MIT; LZ4: BSD 2-Clause |
 | [Natural Earth](https://www.naturalearthdata.com) | `art/v3/land.png` | Public domain |
 
 ESP-IDF, LVGL and the other components in `dependencies.lock` are downloaded when the firmware is built and keep their own licences.

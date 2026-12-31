@@ -13,6 +13,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -37,8 +38,10 @@ enum {
     PORT = 53421, FRAME_MAX = 1300, GCM_TAG = 16, HEAD = 3,        // length (2) and type (1) before the body
     UNPLUGGED_MS = 300,                                             // a busy moment looks like a pulled cable for some ms
     GREET_MS = 4000,                                                // the hub leaves a hello within 3 s of its own unanswered
+    AWAKE_MS = 15000,
     PING_MS = 10000, DEAD_MS = 25000, SPEECH = 512, SPEECH_USB = 320,
     PIECES = 6, PIECE = 2048, RING = PIECES * PIECE,                // 0.77 s of speech; small pieces fit a crowded heap
+    HEARD_MS = 100,
     VOICE_LEAD = 4000,                                              // 0.25 s in store before a voice starts, or starts again
     HID_LINES = 24, HID_LINE = 24,
 };
@@ -74,7 +77,7 @@ static char s_token[136], s_host[40];
 
 typedef struct { uint8_t *piece[PIECES]; size_t head, tail; bool open, ending; } ring_t;
 static struct { ring_t r; bool on, drop; } s_mic;                                   // under s_mux
-static struct { ring_t r; bool wanted, flows; uint32_t since; } s_voice;                            // under s_mux
+static struct { ring_t r; bool wanted, flows; uint32_t since, told; unsigned dry, lost; } s_voice;  // under s_mux; lost: samples
 static struct { char line[HID_LINES][HID_LINE]; int n; } s_hid;                     // under s_mux
 
 static struct {
@@ -87,6 +90,7 @@ static struct {
     size_t fill;
 } s_net = { .fd = -1 };
 
+static bool post(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static uint32_t ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
 // ---------- what the hub says ----------
@@ -324,13 +328,15 @@ static void ring_close(ring_t *r) {
     for (int i = 0; i < PIECES; i++) free(old[i]);
 }
 
-static void ring_put(ring_t *r, const uint8_t *in, size_t n) {
+static bool ring_put(ring_t *r, const uint8_t *in, size_t n) {
     taskENTER_CRITICAL(&s_mux);
-    if (r->open && !r->ending && r->head - r->tail + n <= RING) {
+    bool fits = r->open && !r->ending && r->head - r->tail + n <= RING;
+    if (fits) {
         for (size_t i = 0; i < n; i++) *ring_at(r, r->head + i) = in[i];
         r->head += n;
     }
     taskEXIT_CRITICAL(&s_mux);
+    return fits;
 }
 
 static int16_t from_ulaw(uint8_t u) {
@@ -347,7 +353,10 @@ int link_voice_take(int16_t *pcm, int want) {
     ring_t *r = &s_voice.r;
     int have = (int)(r->head - r->tail);
     if (have >= VOICE_LEAD || r->ending) s_voice.flows = true;
-    else if (have < want) s_voice.flows = false;
+    else if (have < want) {
+        s_voice.dry += s_voice.flows;
+        s_voice.flows = false;
+    }
     if (!r->open || (r->ending && !have)) n = -1;
     else if (s_voice.flows) {
         n = have < want ? have : want;
@@ -366,10 +375,16 @@ static void voice_begin(void) {
     memset(&s_voice.r, 0, sizeof(s_voice.r));
     memcpy(s_voice.r.piece, piece, sizeof(piece));
     s_voice.flows = false;
+    s_voice.dry = s_voice.lost = 0;
     s_voice.r.open = true;
-    s_voice.since = ms();
+    s_voice.since = s_voice.told = ms();
     taskEXIT_CRITICAL(&s_mux);
     audio_kit_say();
+    (void)post("{\"t\":\"heard\",\"n\":0}");
+}
+
+static void voice_put(const uint8_t *u, size_t n) {
+    if (s_voice.r.open && !ring_put(&s_voice.r, u, n)) s_voice.lost += n;
 }
 
 static void take_voice(const cJSON *m) {
@@ -377,7 +392,12 @@ static void take_voice(const cJSON *m) {
     if (data[0]) {
         uint8_t u[SPEECH];
         size_t n = 0;
-        if (mbedtls_base64_decode(u, sizeof(u), &n, (const unsigned char *)data, strlen(data)) == 0) ring_put(&s_voice.r, u, n);
+        if (mbedtls_base64_decode(u, sizeof(u), &n, (const unsigned char *)data, strlen(data)) == 0) {
+            const cJSON *at = cJSON_GetObjectItemCaseSensitive(m, "at");             // USB can lose a line
+            unsigned here = (unsigned)s_voice.r.head + s_voice.lost;
+            if (cJSON_IsNumber(at) && at->valuedouble > here) s_voice.lost += (unsigned)at->valuedouble - here;
+            voice_put(u, n);
+        }
     } else if (yes(m, "on")) voice_begin();
     else {
         taskENTER_CRITICAL(&s_mux);
@@ -387,13 +407,22 @@ static void take_voice(const cJSON *m) {
     }
 }
 
-// The pieces go back once the speaker has read the last of them.
+// The hub sends by what the speaker has played, not by its own clock. The pieces go back once the last of them was read.
 static void step_voice(void) {
-    if (s_voice.r.open && !audio_kit_saying() && ms() - s_voice.since > 200u) ring_close(&s_voice.r);
+    if (!s_voice.r.open) return;
+    bool over = !audio_kit_saying() && ms() - s_voice.since > 200u;
+    if (over || ms() - s_voice.told >= HEARD_MS) {
+        s_voice.told = ms();
+        (void)post("{\"t\":\"heard\",\"n\":%u,\"dry\":%u,\"lost\":%u}", (unsigned)s_voice.r.tail + s_voice.lost, s_voice.dry, s_voice.lost);
+    }
+    if (over) ring_close(&s_voice.r);
 }
+
+static uint32_t s_used_ms;       // when the badge and the hub last had something to say to each other
 
 static void take(const cJSON *m) {
     const char *t = text(m, "t");
+    if (strcmp(t, "agents") != 0 && strcmp(t, "today") != 0 && strcmp(t, "ping") != 0) s_used_ms = ms();
     if (strcmp(t, "voice") == 0) { take_voice(m); return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (strcmp(t, "hello") == 0) take_hello(m);
@@ -431,7 +460,6 @@ static void forget_hub(void) {
 
 // ---------- sending ----------
 
-static bool post(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static bool post(const char *fmt, ...) {
     if (!s_out || link_kind() == LINK_NONE) return false;
     va_list ap;
@@ -678,7 +706,7 @@ static bool take_frame(uint8_t *body, size_t n) {
     size_t plain = n - GCM_TAG;
     nonce(iv, 1, s_net.received++);
     if (mbedtls_gcm_auth_decrypt(&s_net.gcm, plain, iv, sizeof(iv), NULL, 0, body + plain, GCM_TAG, body, body) != 0) return false;
-    if (body[0] == 'A') ring_put(&s_voice.r, body + 1, plain - 1);
+    if (body[0] == 'A') voice_put(body + 1, plain - 1);
     if (body[0] != 'J') return true;
     cJSON *m = cJSON_ParseWithLength((const char *)body + 1, plain - 1);
     if (!m) return true;
@@ -736,6 +764,14 @@ static void step_usb(void) {
     }
 }
 
+// A radio that sleeps between the router's beacons saves battery, but hears everything 50 to 200 ms late.
+static void step_radio(bool wifi) {
+    static bool awake;
+    bool want = wifi && s_net.fd >= 0 && (s_mic.r.open || s_voice.r.open || ms() - s_used_ms < AWAKE_MS);
+    if (!wifi) awake = false;
+    else if (want != awake && esp_wifi_set_ps(want ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM) == ESP_OK) awake = want;
+}
+
 static void link_task(void *arg) {
     (void)arg;
     uint32_t next_try = 0;
@@ -754,7 +790,9 @@ static void link_task(void *arg) {
         while (xQueueReceive(s_out, &m, 0) == pdTRUE) {
             send_msg(m);
             free(m);
+            s_used_ms = ms();
         }
+        step_radio(wifi);
         flush_hid();
         flush_mic();
         step_voice();

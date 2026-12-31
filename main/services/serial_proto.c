@@ -37,7 +37,7 @@
 #define SP_LINE_CAP       1300
 #define SP_READ_CHUNK     256
 #define SP_TASK_STACK     6144
-#define SP_TASK_PRIO      (tskIDLE_PRIORITY + 3)
+#define SP_TASK_PRIO      (tskIDLE_PRIORITY + 5)     // above the drawing: what waits too long is lost
 #define SP_ID_MAX_BYTES   64
 
 static SemaphoreHandle_t s_out_mtx = NULL;
@@ -914,7 +914,7 @@ void serial_proto_init(void)
     store_init();
     usb_serial_jtag_driver_config_t ucfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     ucfg.tx_buffer_size = 2048;
-    ucfg.rx_buffer_size = 2048;
+    ucfg.rx_buffer_size = 4096;          // the driver throws away what does not fit: five lines of speech do
     esp_err_t derr = usb_serial_jtag_driver_install(&ucfg);
     if (derr != ESP_OK && derr != ESP_ERR_INVALID_STATE) {
         ESP_LOGW("SERIAL_PROTO", "install driver returned %s", esp_err_to_name(derr));

@@ -65,8 +65,8 @@ Wi-Fi 和蓝牙不能同时使用，因为芯片内存不够。打开一个，�
   - 只查看信息或打开东西的命令会直接运行。其他命令会先在胸牌上完整显示：按确定键运行，按上下键不运行，一分钟没有回应就不运行。
   - 语音由 Mac 自己转成文字（macOS 26）。转出的文字、命令的输出、查到的名称和屏幕截图会发给 Anthropic；胸牌里的验证码、密码以及录音不会。
   - 胸牌会把回答念出来，屏幕上的线条跟着声音起伏，按确定键停下。不想听，就在“设置”里关掉“念出回答”，或者直接说“以后别念出来”；音量调到 0 也不出声。
-    - 运行 `keybox voice install`，给 Mac 装上自然的语音（约 830 MB）；没装之前用 macOS 自带的声音。语音在 Mac 本地合成，使用时约占 1.6 GB 内存，三分钟不用会自动释放。
-    - `keybox voice` 列出所有声音，`keybox voice try` 在 Mac 上试听，`keybox voice Yuewen` 换一个。中文和英文的声音分开选。
+    - 运行 `keybox voice install`，给 Mac 装上自然的语音：下载约 2.5 GB，需要 Apple 芯片的 Mac 和 Apple 的命令行工具（`xcode-select --install`）。没装之前用 macOS 自带的声音。语音在 Mac 本地合成，使用时约占 1.6 GB 内存，一分半钟不用会自动释放。
+    - `keybox voice` 列出所有声音，`keybox voice try` 在 Mac 上试听，`keybox voice Serena` 换一个。中文和英文的声音分开选。
 - **说话打字**：在“工具”里选“说话打字”或“语音笔记”。没有设置 API 密钥时，在主屏按住确定键也是这个功能：文字会输入到 Mac 的光标处，中文、英文、中英混说都可以；在“今天”页面说的话会存进 `~/KeyBox Notes.md`。没有“辅助功能”权限时，文字会放进剪贴板。转写由 Mac 上的 `whisper-cpp` 完成，不经过云端，录音随后删除。需要先运行 `brew install whisper-cpp`，并把 `ggml-large-v3-turbo-q5_0.bin` 或 `ggml-base.bin` 放进 `~/.cache/whisper.cpp`。
 
 ### 密钥

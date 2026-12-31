@@ -65,8 +65,8 @@ UP and DOWN flip through three faces, then the menu.
   - Commands that only look at something or open something run at once. For everything else the badge shows the whole command and waits: OK runs it, Up or Down does not, and after a minute the answer is no.
   - Your Mac turns the speech into text by itself (macOS 26). The text, the results of commands, the names it had to look up and its pictures of the screen go to Anthropic. The badge's login codes and passwords, and the recordings, do not.
   - The badge reads the answer out, and moves with the voice. OK stops it. Turn it off in Settings, Speak answers, or say "don't read your answers out"; at volume 0 it stays quiet too.
-    - `keybox voice install` puts a natural voice on your Mac (about 830 MB). Until then macOS speaks. The voice is made on your Mac, takes about 1.6 GB of memory while it is in use, and leaves again after three quiet minutes.
-    - `keybox voice` lists the voices, `keybox voice try` plays them on the Mac, `keybox voice Bella` chooses one. Chinese and English each have their own.
+    - `keybox voice install` puts a natural voice on your Mac: a download of about 2.5 GB, for Macs with Apple silicon and Apple's command line tools (`xcode-select --install`). Until then macOS speaks. The voice is made on your Mac, takes about 1.6 GB of memory while it is in use, and leaves again after a minute and a half of quiet.
+    - `keybox voice` lists the voices, `keybox voice try` plays them on the Mac, `keybox voice Serena` chooses one. Chinese and English each have their own.
 - **Speech to text**: Tools, Speak to type or Speak a note. Without an API key, holding OK on the home screen does the same: the words are typed where the cursor is, in Chinese, English or both, and on the Today face they go into `~/KeyBox Notes.md`. Without Accessibility permission they go to the clipboard. The Mac writes them down by itself with `whisper-cpp`; nothing goes to a cloud service and the recording is deleted right after. It needs `brew install whisper-cpp` and `ggml-large-v3-turbo-q5_0.bin` or `ggml-base.bin` in `~/.cache/whisper.cpp`.
 
 ### Keys

@@ -34,7 +34,7 @@ from keybox_bridge import HID_HELPER, KBHID_LINE, BridgeState, KeyInjector, find
 from keybox_replies import Replies
 from keybox_link import LINK_PORT, TO_BADGE, Cipher, InvalidTag, cut, derive_key, fit, pack, take_frame
 from keybox_speech import Recording, Speech
-from keybox_voice import READY, Voice
+from keybox_voice import ENGINE, Voice
 
 HTTP_PORT = 53420
 HANDSHAKE_S = 5.0
@@ -179,6 +179,7 @@ class UsbState(BridgeState):
 
 class UsbLink:
     name = "USB"
+    voice_burst = 3             # pieces at once: the badge loses what comes faster than it reads
 
     def __init__(self, hub: "Hub", port: str | None) -> None:
         self.hub, self.fixed = hub, port
@@ -199,8 +200,8 @@ class UsbLink:
             except Exception:
                 pass
 
-    def send_voice(self, data: bytes) -> None:
-        self.send({"t": "voice", "d": base64.b64encode(data).decode("ascii")})
+    def send_voice(self, data: bytes, at: int) -> None:
+        self.send({"t": "voice", "at": at, "d": base64.b64encode(data).decode("ascii")})
 
     def ping(self) -> None:
         port = self.hub.state.serial
@@ -312,6 +313,7 @@ def clean(value) -> str:
 
 class WifiLink:
     name = "Wi-Fi"
+    voice_burst = 0
 
     def __init__(self, hub: "Hub", sock: socket.socket) -> None:
         self.hub, self.sock = hub, sock
@@ -324,7 +326,7 @@ class WifiLink:
     def send(self, message: dict) -> None:
         self._put(b"J" + pack(message))
 
-    def send_voice(self, data: bytes) -> None:
+    def send_voice(self, data: bytes, at: int) -> None:
         self._put(b"A" + data)
 
     def _put(self, plain: bytes) -> None:
@@ -548,6 +550,8 @@ class Hub:
             link.send(fit({"t": "did", "a": cut(action, 20), "ok": bool(ok)}))
         elif kind == "tool":
             self._tool(link, given.get("a"))
+        elif kind == "heard":
+            self.voice.heard(given)
         elif kind == "hush":
             if self.spoken:
                 self.spoken.stop.set()
@@ -709,7 +713,8 @@ class Hub:
 
     def _speak(self, text: str, link, recording: Recording) -> None:
         seconds = self.voice.speak(text, link, recording.stop)
-        say(f"Voice: {seconds:.1f} s{', stopped' if recording.stop.is_set() else ''}")
+        gaps = f", {self.voice.dry} gaps, {self.voice.lost} samples lost" if self.voice.dry or self.voice.lost else ""
+        say(f"Voice: {seconds:.1f} s{', stopped' if recording.stop.is_set() else ''}{gaps}")
 
     def _check(self, text: str, number) -> dict:
         return {"ok": True, "how": "check", "text": cut(text, 600, "…")} if self.replies.hear(number, text) else {"ok": False, "err": "gone"}
@@ -871,7 +876,7 @@ class Hub:
         return {"usb": self.usb.is_up, "usb_link": self.usb.is_linked, "wifi_link": bool(self.wifi), "agents": self.agents.counts(),
                 "can_type": self.state.injector.trusted, "speech_model": model.name if model else None,
                 "assistant": (self.hands.config().get("ai_model") or MODEL) if self.assistant.key else None,
-                "voice": "MOSS-TTS-Nano" if READY.exists() else "macOS",
+                "voice": "Qwen3-TTS" if ENGINE.exists() else "macOS",
                 "sees_screen": keybox_eye.allowed()[0] if self.assistant.key else None,
                 "calendar": self.today.message()["cal"], "weather": "wx" in self.today.message(), "weather_error": self.today.weather_error,
                 "city": bool(self.today.config.get("city")), "answers": keybox_settings.is_on()}

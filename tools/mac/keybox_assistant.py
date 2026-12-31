@@ -1,6 +1,7 @@
 """The voice assistant: what somebody said to the badge, done by Claude with this Mac and the badge as its tools."""
 from __future__ import annotations
 import difflib
+import functools
 import os
 import re
 import shlex
@@ -83,6 +84,17 @@ You cannot see login codes or passwords. show_secret only opens them on the badg
 """
 
 
+@functools.cache
+def login_environment() -> dict[str, str]:
+    """What the login files of the owner set, such as PATH. Reading them for every command would take half a second each time."""
+    try:
+        out = subprocess.run(["/bin/zsh", "-lc", "/usr/bin/env -0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).stdout
+    except subprocess.SubprocessError:
+        return dict(os.environ)
+    found = dict(one.split("=", 1) for one in out.decode("utf-8", "surrogateescape").split("\0") if "=" in one)
+    return found if "PATH" in found else dict(os.environ)
+
+
 def tool(name: str, description: str, required: dict, optional: dict | None = None) -> dict:
     then = {"type": "string", "description": "What to show when this worked and nothing is left to do. Empty to go on."}
     return {"name": name, "description": description, "strict": True,
@@ -122,6 +134,7 @@ TOOLS = [
 ]
 
 
+TELLS = {"coding_agents"}        # its result is the answer, so the owner has to hear it, whatever `then` says
 ENDS = {"open_badge_page", "start_timer", "show_secret"}     # nothing is left to do after these, even without `then`
 STEPS = {
     "ask_owner": ("Asking you", "正在问你"), "look_at_display": ("Looking at the screen", "正在看屏幕"), "point_out": ("Showing where it is", "正在标出位置"),
@@ -259,6 +272,7 @@ class Assistant:
     def warm_up(self) -> None:
         if self.key:
             self.client()
+            login_environment()
 
     # What the badge says while a request is under way
 
@@ -431,7 +445,7 @@ class Assistant:
                 output, is_good = f"{type(error).__name__}: {error}", False
             has_failed = has_failed or (is_computer and not is_good)
             results.append(self._result(call, output, is_good))
-            is_finished = is_finished and is_good and not is_computer and (bool(call.input.get("then")) or call.name in ENDS)
+            is_finished = is_finished and is_good and not is_computer and call.name not in TELLS and (bool(call.input.get("then")) or call.name in ENDS)
         if needs_look and not has_failed:
             last = next(result for result in reversed(results) if "toolset_name" in result)
             last["content"] = [{"type": "text", "text": "OK"}, *self.eye.after()]
@@ -462,7 +476,7 @@ class Assistant:
         self.hub.tell({"how": "step", "text": purpose})
         self.hub.note(f"Assistant runs: {command}")
         self.has_read = self.has_read or reads_content(command)
-        with subprocess.Popen(["/bin/zsh", "-lc", command], cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        with subprocess.Popen(["/bin/zsh", "-c", command], cwd=Path.home(), env=login_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, start_new_session=True) as proc:
             began = time.monotonic()
             while True:
