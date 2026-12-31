@@ -17,6 +17,8 @@ You start three coding agents, go make coffee, and one of them has been waiting 
 
 KeyBox puts them on the badge around your neck. It chimes when one needs an answer. While it hangs there, it also types your 2FA codes, listens to what you want done on your Mac, and knows when it will rain.
 
+<a href="https://shadowhusky.github.io/passport-keybox/#film"><img src="docs/images/film.en.webp" alt="Watch the 39 second film" width="100%"></a>
+
 ## What it does
 
 <p align="center">

@@ -66,6 +66,7 @@ canvas{display:block;width:var(--w);height:calc(var(--w)*4/3);background:#000;to
 .mon i{position:absolute;right:44px;top:50%;width:0;height:0;border:9px solid transparent;border-top-color:var(--red);border-left-color:var(--red);display:none}
 .mon.mouse i{display:block}
 
+.film{padding-bottom:64px;scroll-margin-top:16px}.film video{display:block;width:calc(100% - 2*var(--line));height:auto;aspect-ratio:16/9;background:var(--red)}
 .band{padding-block:56px 64px;background:conic-gradient(#fff 25%,#000 0 50%,#fff 0 75%,#000 0) 0 0/8px 8px repeat-x}
 .band .in{display:grid;gap:28px}
 .band .dog{width:calc(var(--n)*2px);height:auto;margin-top:20px}
@@ -120,6 +121,7 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 <div class="mon box" id="mon"><p id="ol"></p><output id="ov"></output><i id="ptr"></i></div>
 </div>
 
+<section class="in film" id="film"><video class="box" id="vid" controls playsinline preload="none" width="1920" height="1080"></video></section>
 <section class="band"><div class="in"><div><h2><span class="en">What you need</span><span class="zh">要准备什么</span></h2><img class="dog" style="--n:92" src="art/cable.png" alt="" width="92" height="72"></div>
 <div class="two">
 <div><h3><span class="en">The badge</span><span class="zh">胸牌</span></h3><p><span class="en">A FoloToy AI Passport, TRAE edition. Its original system stays on it, and you can switch back in Settings.</span><span class="zh">FoloToy AI Passport，TRAE 版。原厂系统还留在里面，在设置里可以切回去。</span></p></div>
@@ -148,6 +150,11 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 </main>
 <footer class="band"><div class="in"><img class="dog" style="--n:112;margin:0" src="art/asleep.png" alt="" width="112" height="65">
 <p><span class="en">KeyBox 3.1.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.1.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
+<script>
+const film=()=>{const v=document.getElementById('vid'),l=zh?'zh':'en';if(v.dataset.l===l)return;v.dataset.l=l;v.poster=`art/film.${l}.webp`;v.src=`film/keybox-${l}.mp4`;v.setAttribute('aria-label',zh?'KeyBox 短片，39 秒':'KeyBox film, 39 seconds')}
+document.getElementById('vid').onerror=()=>document.getElementById('film').remove()
+film()
+</script>
 <script src="badge.js"></script>
 <script>
 {
@@ -264,7 +271,7 @@ let M=null,wifi=-1,run=0,seen=true,last=0,at=1,spot='1,0',pressed=-9e9
 const cv=$('cv'),cx=cv.getContext('2d'),small=document.createElement('canvas'),sx=small.getContext('2d')
 small.width=240;small.height=320
 const size=()=>{const w=cv.clientWidth*(devicePixelRatio||1);let k=1;while(k<6&&(240*k<w||240*k%w>.01))k++;if(cv.width!==240*k){cv.width=240*k;cv.height=320*k}cx.imageSmoothingEnabled=false}
-const setLang=()=>{root.classList.toggle('zhon',zh);root.lang=zh?'zh-CN':'en';if(M)M._web_lang(zh?1:0)}
+const setLang=()=>{root.classList.toggle('zhon',zh);root.lang=zh?'zh-CN':'en';if($('vid'))film();if(M)M._web_lang(zh?1:0)}
 const turnLang=()=>{zh=!zh;setLang();try{localStorage.setItem('keybox-lang',zh?'zh':'en');const u=new URL(location.href);if(u.searchParams.has('lang')){u.searchParams.delete('lang');history.replaceState(null,'',u)}}catch{}}
 const where=()=>at===1?'1,'+M._web_sel():''+at
 const follow=()=>{const now=where();if(now===spot)return;spot=now;if(performance.now()-pressed>1500)return

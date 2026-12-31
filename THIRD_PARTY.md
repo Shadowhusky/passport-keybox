@@ -9,6 +9,7 @@
 | [Fusion Pixel](https://github.com/TakWolf/fusion-pixel-font) | `main/ui/fonts/kb_text_12.c` | OFL 1.1, [text](main/ui/fonts/FusionPixel-OFL.txt) |
 | [Departure Mono](https://github.com/rektdeckard/departure-mono) | `main/ui/fonts/kb_head_11.c` | OFL 1.1, [text](main/ui/fonts/DepartureMono-LICENSE.txt) |
 | [Phosphor icons](https://github.com/phosphor-icons/web) | `main/ui/fonts/kb_icon_*.c` | MIT, [text](main/ui/fonts/Phosphor-LICENSE.txt) |
+| Sounds in the film: Freesound [658711](https://freesound.org/s/658711/) (tlabrant1), [622060](https://freesound.org/s/622060/) (rydra_wong), [378085](https://freesound.org/s/378085/) (bigmonmulgrew), [380145](https://freesound.org/s/380145/) (yottasounds) | `keybox-*.mp4` in the releases | CC0 |
 | [Natural Earth](https://www.naturalearthdata.com) | `art/v3/land.png` | Public domain |
 
 ESP-IDF, LVGL and the other components in `dependencies.lock` are downloaded when the firmware is built and keep their own licences.

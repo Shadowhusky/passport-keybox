@@ -17,6 +17,8 @@
 
 KeyBox 把它们搬到你胸前的牌子上，谁要你拍板，它就响一声。平时挂着也不闲：帮你输验证码，听你说话替你操作 Mac，还会告诉你几点下雨。
 
+<a href="https://shadowhusky.github.io/passport-keybox/?lang=zh#film"><img src="docs/images/film.zh.webp" alt="看 39 秒短片" width="100%"></a>
+
 ## 能干什么
 
 <p align="center">
