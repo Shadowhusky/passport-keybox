@@ -50,10 +50,20 @@ bool audio_kit_mic_running(void);
 // The spectrum of what is heard or said right now, low to high, 0..100; see core/spectrum.h.
 void audio_kit_spectrum(uint8_t out[SPEC_BANDS]);
 
+// Every sample the microphone has heard since start, stirred into 8 numbers. For making keys.
+void audio_kit_noise(uint32_t out[8]);
+
 // Says what link_voice_take() gives, until that is over or the microphone wants the codec.
 void audio_kit_say(void);
 void audio_kit_say_stop(void);
 bool audio_kit_saying(void);
+
+// Distance by sound, see core/sonar.h: plays `chirp` four times a second and keeps what comes back in `heard`, one
+// recording at a time. Tones, speech and the microphone go first. Both buffers belong to the worker until stop() says true.
+void audio_kit_sonar_start(const int16_t *chirp, int16_t *heard);
+bool audio_kit_sonar_heard(void);       // a recording is complete, and stays until next()
+void audio_kit_sonar_next(void);
+bool audio_kit_sonar_stop(void);
 
 #ifdef __cplusplus
 }

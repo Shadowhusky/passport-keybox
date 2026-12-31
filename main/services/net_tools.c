@@ -67,7 +67,7 @@ static int  s_job_http   = 0;
 static char s_job_msg[128] = "Idle";
 static int  s_ntp_pending = 0;
 static net_result_t s_result;
-static uint32_t s_result_seq;
+static uint32_t s_result_seq, s_clock_syncs;
 
 /* ---------------- Small utility helpers ---------------- */
 
@@ -483,7 +483,7 @@ static void net_worker_main(void *arg) {
         switch (job.kind) {
         case NET_JOB_SKEY:   run_job_skey(job.index); break;
         case NET_JOB_WOL:    run_job_wol(job.index); break;
-        case NET_JOB_NTP:    run_job_ntp(); clear_ntp_pending(); break;
+        case NET_JOB_NTP:    run_job_ntp(); clear_ntp_pending(); s_clock_syncs += s_job_ok != 0; break;
         default:             status_set(0, 0, "Unknown job"); break;
         }
         set_running(0);
@@ -541,6 +541,8 @@ void net_tools_status(int *out_busy, int *out_ok, int *out_http_status, char *ou
     if (out_http_status) *out_http_status = st;
     if (out_msg && msg_cap > 0) capsule_copy(out_msg, msg_cap, msg);
 }
+
+uint32_t net_tools_clock_syncs(void) { return s_clock_syncs; }
 
 uint32_t net_tools_result(net_result_t *out) {
     static uint32_t last;

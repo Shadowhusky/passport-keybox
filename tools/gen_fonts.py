@@ -34,7 +34,7 @@ ICONS = dict(
     CURSOR="cursor-click", REMOTE="screencast", PLUS="plus-circle", BELL="bell-ringing", SEARCH="magnifying-glass",
     CHART="chart-bar",
 )
-SMALL = "UP DOWN DOT BT_ON BT BT_OFF WIFI WIFI_OFF USB CHECK WARN LOCK".split()
+SMALL = "UP DOWN DOT BT_ON BT BT_OFF WIFI WIFI_OFF USB CHECK WARN LOCK CHART COIN".split()
 
 
 def get(url):

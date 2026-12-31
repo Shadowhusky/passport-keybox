@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include "rec_fmt.h"
@@ -22,7 +23,10 @@ int  store_tz_min(void);       void store_set_tz_min(int minutes_from_utc);
 int  store_route(void);        void store_set_route(int mode);          // 0=Auto, 1=BLE HID only, 2=USB serial bridge
 int  store_lang(void);         void store_set_lang(int lang);         // 0 English, 1 Chinese
 int  store_say(void);          void store_set_say(int on);              // answers spoken aloud
+int  store_home(void);         void store_set_home(int packed);         // faces of the home screen, 4 bits each and counted from 1; 0 = as delivered
+int  store_money_hidden(void); void store_set_money_hidden(int on);     // amounts of money covered
 int  store_alerts(void);       void store_set_alerts(int mode);         // 0 all, 1 questions only, 2 off
+int  store_alarm(void);        void store_set_alarm(int packed);       // see alarm in ui/live_senses.c
 int  store_last_radio(void);   void store_set_last_radio(int kind);     // the badge starts with the radio used last
 void store_pass(char *name, size_t name_cap, char *line, size_t line_cap, char *link, size_t link_cap);
 void store_set_pass(const char *name, const char *line, const char *link);
@@ -41,6 +45,10 @@ int  store_vault_save(int index, const kb_cred_rec_t *rec);
 int  store_vault_add(const kb_cred_rec_t *rec);
 int  store_vault_read(int index, kb_cred_rec_t *out);
 int  store_vault_del(int index);
+
+bool store_ssh_read(uint8_t out[97]);          // the private number and the public point; not part of any backup
+bool store_ssh_save(const uint8_t in[97]);
+void store_ssh_del(void);
 
 int  store_totp_save(int index, const kb_totp_rec_t *rec);
 int  store_totp_add(const kb_totp_rec_t *rec);

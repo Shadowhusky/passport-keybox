@@ -7,9 +7,13 @@
 #include "store.h"
 #include "net_tools.h"
 #include "audio_kit.h"
+#include "sonar.h"
 #include "app_kb.h"
 #include "mac_link.h"
 #include "hid_defs.h"
+#include "senses.h"
+#include "ssh_key.h"
+#include "crypto_hash.h"
 #include <math.h>
 #include <stdlib.h>
 #include <sys/time.h>
@@ -22,6 +26,7 @@ static int64_t s_us = 5000000;
 static int s_lang_v, s_bright = 88, s_vol = 75, s_sleep_s, s_tz = 0, s_route_v, s_backlight;
 static int s_link, s_radio = KB_RADIO_BT, s_joined, s_long, s_empty, s_hot, s_soc = 93, s_web, s_requests, s_problems;
 static char s_out[512] = ".";
+static int s_alarm;
 static net_result_t s_res;
 static uint32_t s_res_seq;
 static int s_job, s_last_request, s_alerts;
@@ -101,6 +106,10 @@ int store_wol_read(int i, char *l, size_t n, uint8_t m[6]) {
 
 static int s_say_on = 1;
 int store_say(void) { return s_say_on; }             void store_set_say(int v) { s_say_on = v; }
+int store_alarm(void) { return s_alarm; }             void store_set_alarm(int v) { printf("  alarm saved %02d:%02d repeat=%d on=%d\n", (v & 2047) / 60, (v & 2047) % 60, v >> 11 & 3, v >> 13 & 1); s_alarm = v; }
+static int s_covered, s_home_v;
+int store_home(void) { return s_home_v; }             void store_set_home(int v) { printf("  home %x\n", v); s_home_v = v; }
+int store_money_hidden(void) { return s_covered; }  void store_set_money_hidden(int v) { s_covered = v; }
 int store_alerts(void) { return s_alerts; }          void store_set_alerts(int v) { s_alerts = v; }
 static char s_pass_name[44] = "Sam Lee";
 void store_pass(char *n, size_t nc, char *l, size_t lc, char *k, size_t kc) {
@@ -131,6 +140,7 @@ int link_agents(link_agent_t o[LINK_MAX_AGENTS], int c[AGENT_STATES]) {
         snprintf(o[i].name, sizeof(o[i].name), "%s", s_long ? LONGS[i % 3] : n[s_lang_v][i]);
         o[i].state = st[s_scene][i];
         o[i].at = o[i].state == AGENT_LIMIT ? ep(118) : ep(-ago[i]);
+        o[i].codex = i == 1 || i == 3;
         o[i].busy = o[i].state == AGENT_WORK ? busy[i][s_us / 1000000 % 8] : 0;
         c[o[i].state]++;
     }
@@ -172,13 +182,26 @@ static void sim_offer(link_detail_t *o) {
     for (int i = 0; i < o->options; i++) snprintf(o->option[i], sizeof(o->option[i]), "%s", s_offer == 5 ? (i == 1 ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "重新检查一遍然后写一份很长的报告给大家") : (s_lang_v ? zh : en)[i]);
 }
 uint32_t link_details(void) { return s_detail_n; }
+static char s_detail_of[10];
 bool link_detail(const char *id, link_detail_t *o) {
     int c[AGENT_STATES];
     link_agent_t a[LINK_MAX_AGENTS];
     link_agents(a, c);
-    if (strcmp(a[0].id, id) != 0) return false;
+    static const char *const step[] = { "run", "edit", "help" }, *const on[2][3] = { { "Run the tests of the checkout", "cart_test.py", "Compare both price lists" }, { "跑一遍结账的测试", "cart_test.py", "核对两份价目表" } };
+    int at = 0;
+    while (at < 5 && strcmp(a[at].id, id) != 0) at++;
+    if (at == 5 || strcmp(s_detail_of, id) != 0) return false;
     memset(o, 0, sizeof(*o));
-    o->who = a[0];
+    o->who = a[at];
+    snprintf(o->folder, sizeof(o->folder), "%s", s_long ? "a-very-long-folder-name-for-a-proj" : "web-shop");
+    if (o->who.state == AGENT_WORK) {
+        strcpy(o->step, step[at % 3]);
+        snprintf(o->on, sizeof(o->on), "%s", s_long ? LONGS[at % 3] : on[s_lang_v][at % 3]);
+        o->steps = s_long ? 1234 : 14 + at;
+    }
+    o->can_read = true;
+    o->can_show = at != 2;
+    o->can_stop = at == 2 && o->who.state == AGENT_WORK;
     strcpy(o->ask, s_lang_v ? "把结账页面改成一步完成，手机上也要好用。" : "Make the checkout a single step, and make it work on phones.");
     strcpy(o->text, s_lang_v ? "结账现在只有一步了，手机和电脑都试过。购物车为空时会显示提示。还剩一件事要你决定：旧的结账链接要跳转到新页面，还是直接下线？跳转更稳妥，老邮件里的链接不会失效。"
                              : "Checkout is one step now, tried on a phone and a laptop. An empty cart shows a hint. One thing is yours to decide: should the old checkout links lead to the new page, or go away? Leading them on is safer, links in old emails keep working.");
@@ -214,7 +237,15 @@ static void sim_eye(int kind, int x, int y) {
     }
 }
 uint32_t link_said(link_said_t *o) { if (o) *o = s_sim_said; return s_said_n; }
-bool link_ask_detail(const char *id) { printf("  link get %s\n", id); s_detail_n++; return true; }
+static int s_old_hub;
+bool link_can_act(void) { return !s_old_hub; }
+bool link_ask_detail(const char *id, bool peek) {
+    printf("  link get %s%s\n", id, peek ? ", a look" : "");
+    snprintf(s_detail_of, sizeof(s_detail_of), "%s", id);
+    s_detail_n++;
+    return true;
+}
+void link_detail_done(void) {}
 bool link_talk_start(int to, int n, bool say) { printf("  link talk to=%d n=%d%s\n", to, n, say ? " aloud" : ""); s_talk_on = 1 + to; return s_mac != LINK_NONE; }
 bool link_talk_stop(bool drop) { printf("  link talk stop drop=%d\n", drop); if (drop) s_talk_on = 0; else s_talk_end = 1; return s_mac != LINK_NONE; }
 void link_voice_stop(void) { if (audio_kit_saying()) printf("  link hush\n"); audio_kit_say_stop(); }
@@ -223,6 +254,8 @@ static bool s_too_late;
 uint32_t link_did(bool *ok) { if (ok) *ok = true; return 0; }
 uint32_t link_replied(bool *ok) { if (ok) *ok = !s_too_late; return (uint32_t)s_replies; }
 bool link_reply_spoken(int n) { printf("  reply %d as spoken\n", n); s_spoken = 1; return s_mac != LINK_NONE; }
+bool link_reply_words(int n, const char *words) { printf("  reply %d: \"%s\"\n", n, words); if (!s_too_late) { s_offer = 0; s_detail_n++; } s_replies++; return s_mac != LINK_NONE; }
+bool link_act(const char *id, int act) { printf("  act %d on %s\n", act, id); s_replies++; return s_mac != LINK_NONE; }
 bool link_reply(int n, int choice) {
     printf("  reply %d: %d\n", n, choice);
     if (!s_too_late) { s_offer = s_then; s_detail_n++; }
@@ -275,6 +308,101 @@ uint32_t link_stats(link_stats_t *o) {
     }
     return s_stats_n;
 }
+static int s_market = MARKET_OK, s_market_tab, s_market_late;
+static uint32_t s_market_n, s_market_key, s_market_at;
+static const struct { const char *en, *zh, *note, *price; int change; } SIM_HELD[] = {
+    { "Vanguard S&P 500 (Acc)", "Vanguard S&P 500 (Acc)", "24.5", "£96.42", 1240 }, { "NVIDIA", "NVIDIA", "3.2", "$903.10", 419 }, { "Tesla", "Tesla", "4", "$248.50", -312 },
+};
+static const struct { const char *en, *zh, *price; int change; } SIM_WATCH[] = {
+    { "Gold", "黄金", "2,641.30", 81 }, { "US 100", "纳指 100", "20,784.40", 42 }, { "US 500", "标普 500", "5,842.16", 31 }, { "Oil", "原油", "78.20", -164 }, { "EUR/USD", "欧元/美元", "1.0824", 20 }, { "Bitcoin", "比特币", "67,420.00", 193 },
+};
+static int sim_curve(int seed, int i, int n, int up) {
+    int v = 50 + fx_sin(i * 9000 / n + seed * 700) * 14 / 4096 + fx_sin(i * 31000 / n + seed * 1900) * 7 / 4096 + (int)(fx_hash((uint32_t)(seed * 131 + i)) % 7u) + (up ? i * 30 / n : -i * 30 / n);
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+void link_market_open(void) { s_market_at = 0; }
+void link_market_close(void) { s_market_at = 0; }
+bool link_market_ask(int tab, uint32_t key) {
+    if (s_mac == LINK_NONE) return false;
+    if (s_mute) return true;
+    if (!s_market_at || tab != s_market_tab) s_market_at = (uint32_t)(s_us / 1000) + 1u;
+    s_market_tab = tab;
+    s_market_key = key;
+    s_market_n++;
+    return true;
+}
+uint32_t link_market(link_market_t *o) {
+    memset(o, 0, sizeof(*o));
+    if (!s_market_at || (uint32_t)(s_us / 1000) < s_market_at + (uint32_t)s_market_late) return 0;
+    o->tab = s_market_tab;
+    o->state = s_market;
+    if (o->tab && (s_market == MARKET_NO_KEY || s_market == MARKET_REFUSED)) o->state = MARKET_OK;
+    if (!o->tab && s_market == MARKET_EMPTY) o->state = MARKET_OK;
+    o->has = o->state == MARKET_OK || o->state == MARKET_OLD;
+    if (o->state == MARKET_OLD) strcpy(o->at, "14:32");
+    o->count = !o->has || (s_empty && !o->tab) ? 0 : s_long ? 12 : o->tab ? 6 : 3;
+    strcpy(o->sum, s_long ? "PLN 1,204,480.55" : s_empty ? "£0.00" : "£4,213.86");
+    strcpy(o->gain, s_long ? "-PLN 104,312.40" : s_empty ? "£0.00" : "+£312.40");
+    o->change = s_long ? -12345 : s_empty ? 0 : 801;
+    return s_market_n + 1000u * (uint32_t)(o->tab + 1);
+}
+bool link_quote(int i, link_quote_t *o) {
+    link_market_t m;
+    link_market(&m);
+    if (i < 0 || i >= m.count) return false;
+    memset(o, 0, sizeof(*o));
+    o->key = (uint32_t)(100 * (m.tab + 1) + i);
+    if (m.tab) {
+        int k = i % 6;
+        strcpy(o->name, s_lang_v ? SIM_WATCH[k].zh : SIM_WATCH[k].en);
+        strcpy(o->price, SIM_WATCH[k].price);
+        o->change = SIM_WATCH[k].change;
+        o->points = MARKET_SPARK;
+        for (int j = 0; j < MARKET_SPARK; j++) o->spark[j] = (uint8_t)sim_curve(k, j, MARKET_SPARK, o->change > 0);
+        o->closed = k == 3;
+        if (k < 4) strcpy(o->note, "late");
+    } else {
+        int k = i % 3;
+        strcpy(o->name, SIM_HELD[k].en);
+        strcpy(o->note, SIM_HELD[k].note);
+        strcpy(o->price, SIM_HELD[k].price);
+        o->change = SIM_HELD[k].change;
+    }
+    if (s_long) {
+        strcpy(o->name, i % 2 ? "iShares Core MSCI Emerging Markets IMI (Acc)" : "字节跳动科技全球股票指数基金");
+        strcpy(o->price, i % 2 ? "HUF 1,234,567.89" : "1,234,567.89p");
+        if (!m.tab) strcpy(o->note, "12,345.6789");
+        o->change = i % 2 ? 123456 : -9999;
+    }
+    if (i == 1) { o->moved = 1; o->moved_ms = (uint32_t)(s_us / 1000) / 2000 * 2000; }
+    return true;
+}
+int link_quote_row(uint32_t key) {
+    link_market_t m;
+    link_market(&m);
+    int i = (int)key - 100 * (m.tab + 1);
+    return i >= 0 && i < m.count ? i : -1;
+}
+bool link_quote1(link_quote1_t *o) {
+    link_quote_t q;
+    if (!s_market_key || !link_quote(link_quote_row(s_market_key), &q)) return false;
+    memset(o, 0, sizeof(*o));
+    o->key = q.key;
+    strcpy(o->name, q.name);
+    strcpy(o->price, q.price);
+    strcpy(o->gain, s_long ? "-PLN 104,312.40" : q.change < 0 ? "-£38.16" : "+£38.16");
+    static const char *const FACT[3][3] = { { "24.5", "£2,362.29", "£85.78" }, { "2,618.40", "2,656.90", "2,620.10" }, { "12,345.6789", "PLN 1,104,312.40", "HUF 1,234,567.89" } };
+    for (int i = 0; i < 3; i++) strcpy(o->fact[i], FACT[s_long ? 2 : s_market_tab][i]);
+    o->change = q.change;
+    o->closed = q.closed;
+    o->mark = q.change > 1000 ? -1 : 42;
+    if (!s_market_tab && q.key == 101) return true;               // nothing has moved yet
+    o->points = MARKET_LINE;
+    for (int j = 0; j < MARKET_LINE; j++) o->line[j] = (uint8_t)sim_curve((int)q.key, j, MARKET_LINE, q.change > 0);
+    strcpy(o->from, "08:00");
+    strcpy(o->to, "16:24");
+    return true;
+}
 bool link_mac_action(const char *a) { printf("  mac %s\n", a); return s_mac != LINK_NONE; }
 static void sim_alert(int st, int secs) {
     static const char *const en[] = { "Should the old checkout links lead to the new page, or go away?", "", "", "Checkout is one step now. All 42 tests pass." };
@@ -317,6 +445,68 @@ static void sim_ask(char *given) {
     s_sim_said.page = atoi(part[3]);
     s_sim_said.param = atoi(part[4]);
 }
+
+// ---------- SSH, the room, the badge itself ----------
+static int s_has_ssh;
+static link_sign_t s_sim_sign;
+static uint32_t s_sign_n;
+bool ssh_key_point(uint8_t o[SSH_POINT]) { if (o) for (int i = 0; i < SSH_POINT; i++) o[i] = (uint8_t)(i ? i * 37 + s_has_ssh * 101 : 4); return s_has_ssh > 0; }
+bool ssh_key_make(const uint32_t noise[8]) { (void)noise; printf("  ssh key made\n"); s_has_ssh = 1; return true; }
+void ssh_key_forget(void) { printf("  ssh key deleted\n"); s_has_ssh = 0; }
+bool ssh_key_sign(const uint8_t h[32], uint8_t s[64]) { (void)h; memset(s, 1, 64); return true; }
+uint32_t link_sign(link_sign_t *o) { if (o) *o = s_sim_sign; return s_sign_n; }
+bool link_signed(int n, const uint8_t *s) { printf("  ssh %d %s\n", n, s ? "signed" : "refused"); return true; }
+bool link_tell_key(void) { printf("  ssh key told\n"); return s_mac != LINK_NONE; }
+bool link_tell_guard(const char *what) { printf("  guard %s\n", what); return s_mac != LINK_NONE; }
+static void sim_sign(int kind, const char *name, const char *host, const char *by) {
+    memset(&s_sim_sign, 0, sizeof(s_sim_sign));
+    s_sim_sign.n = kind ? (int)s_sign_n + 1 : 0;
+    s_sim_sign.ask.kind = kind;
+    snprintf(s_sim_sign.ask.name, sizeof(s_sim_sign.ask.name), "%s", name);
+    snprintf(s_sim_sign.host, sizeof(s_sim_sign.host), "%s", strcmp(host, "-") ? host : "");
+    snprintf(s_sim_sign.by, sizeof(s_sim_sign.by), "%s", strcmp(by, "-") ? by : "");
+    s_sign_n++;
+}
+static int s_watch, s_stir;                     // s_stir: how much moves in the room, 0..100
+static uint32_t s_watch_at;
+bool senses_watch_start(void) { s_watch = radio_wifi_connected(); s_watch_at = (uint32_t)(s_us / 1000); return s_watch; }
+void senses_watch_pause(void) { s_watch = 0; }
+void senses_watch_stop(void) { s_watch = 0; }
+bool senses_watching(void) { return s_watch; }
+void senses_room(senses_room_t *o) {
+    uint32_t t = (uint32_t)(s_us / 1000) - s_watch_at;
+    bool learns = t < 6000;
+    *o = (senses_room_t){ learns, !learns && s_stir >= 50, learns ? 0 : s_stir + 8 + (int)(fx_hash(t / 200u) % 14u), t / 40u };
+}
+void senses_vitals(senses_vitals_t *o) {
+    *o = (senses_vitals_t){ s_soc, s_empty ? -1 : 3700 + s_soc * 5, s_long ? 78 : 41, radio_wifi_connected() ? (s_long ? -78 : -52) : 0,
+                            s_empty ? -1 : s_soc * 11, false, (uint32_t)(s_us / 1000000), 39u * 1024u };
+}
+int senses_battery(uint8_t o[BATT_SLOTS]) {
+    if (s_empty) { o[0] = (uint8_t)s_soc; return 1; }
+    for (int i = 0; i < BATT_SLOTS; i++) { int v = i < 130 ? 88 - i / 2 : i < 170 ? 23 + (i - 130) * 2 : 100 - (i - 170) * (100 - s_soc) / 118; o[i] = (uint8_t)(i > 60 && i < 84 ? BATT_GAP : v); }
+    return BATT_SLOTS;
+}
+void senses_tick(uint32_t now) { (void)now; }
+static const int16_t *s_chirp;
+static int16_t *s_sonar;
+static int s_wall = 142, s_chirps;                  // the distance of the wall, 0 = none
+void audio_kit_sonar_start(const int16_t *chirp, int16_t *heard) { s_chirp = chirp; s_sonar = heard; }
+bool audio_kit_sonar_heard(void) {
+    static const int things[][2] = { {0, 20}, {34, 220}, {61, 420}, {88, 300}, {205, 520} };     // cm, and how much weaker than the chirp
+    if (!s_sonar || s_wall < 0) return false;
+    memset(s_sonar, 0, SONAR_HEAR * sizeof(*s_sonar));
+    for (int k = 0; k <= 5; k++) {
+        int at = 300 + (k < 5 ? things[k][0] : s_wall) * SONAR_HZ / 17150, weak = k < 5 ? things[k][1] : s_wall ? 40 + s_wall / 2 : 1 << 20;
+        for (int i = 0; i < SONAR_CHIRP; i++) s_sonar[at + i] = (int16_t)(s_sonar[at + i] + s_chirp[i] * 14 / weak);
+    }
+    s_chirps++;
+    for (int i = 0; i < SONAR_HEAR; i++) s_sonar[i] = (int16_t)(s_sonar[i] + (int)(fx_hash((uint32_t)(s_chirps * 7919 + i)) % 25u) - 12);
+    return true;
+}
+void audio_kit_sonar_next(void) {}
+bool audio_kit_sonar_stop(void) { s_sonar = NULL; return true; }
+void audio_kit_noise(uint32_t o[8]) { for (uint32_t i = 0; i < 8; i++) o[i] = fx_hash((uint32_t)(s_us / 60000) * 8u + i); }
 
 // ---------- radio, keys, sound ----------
 kb_radio_kind_t radio_kind(void) { return (kb_radio_kind_t)s_radio; }
@@ -573,6 +763,8 @@ int main(int argc, char **argv) {
         else if (sscanf(line, "scene %d", &x) == 1) s_scene = x;
         else if (sscanf(line, "clip %d", &x) == 1) s_clip = x;
         else if (sscanf(line, "mute %d", &x) == 1) s_mute = x;
+        else if (sscanf(line, "market %d %d", &x, &y) == 2) { s_market = x; s_market_late = y; }     // MARKET_ state, ms until the answer
+        else if (sscanf(line, "oldhub %d", &x) == 1) s_old_hub = x;
         else if (sscanf(line, "alert %d %d", &x, &y) == 2) { sim_alert(x, y); run(200); }
         else if (sscanf(line, "said %199s", a) == 1) { sim_said(a); run(200); }
         else if (sscanf(line, "ai %d", &x) == 1) s_ai = x;
@@ -580,6 +772,18 @@ int main(int argc, char **argv) {
         else if (sscanf(line, "late %d", &x) == 1) s_too_late = x;
         else if (sscanf(line, "eye %d %d %d", &z, &x, &y) == 3) sim_eye(z, x, y);
         else if (sscanf(line, "timer %d", &x) == 1) lab_timer_start(x);
+        else if (sscanf(line, "sshkey %d", &x) == 1) s_has_ssh = x;
+        else if (strncmp(line, "sign ", 5) == 0) {                                   // sign KIND name host by, "-" for nothing, "_" for a blank
+            char name[40] = "-", host[48] = "-", by[28] = "-";
+            x = 0;
+            sscanf(line + 5, "%d %39s %47s %27s", &x, name, host, by);
+            for (char *p = by; *p; p++) if (*p == '_') *p = ' ';
+            sim_sign(x, name, host, by);
+            run(200);
+        }
+        else if (sscanf(line, "stir %d", &x) == 1) s_stir = x;
+        else if (sscanf(line, "wall %d", &x) == 1) s_wall = x;
+        else if (sscanf(line, "later %d", &x) == 1) { s_us += (int64_t)x * 1000000; run(1000); }
         else if (strncmp(line, "ask ", 4) == 0) { sim_ask(line + 4); run(300); }
         else if (sscanf(line, "lang %d", &x) == 1) ui_set_lang(x);
         else if (sscanf(line, "link %d", &x) == 1) s_link = x;

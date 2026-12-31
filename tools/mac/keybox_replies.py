@@ -289,6 +289,21 @@ class Replies:
         return is_sent
 
 
+def window_of(pid: int) -> str:
+    """The app in whose window a session runs, as a path. Nothing for a session in the background."""
+    try:
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=5).stdout
+    except subprocess.TimeoutExpired:
+        return ""
+    known = {int(one[0]): (int(one[1]), one[2]) for line in out.splitlines() if len(one := line.split(None, 2)) == 3}
+    program = known.get(pid, (0, ""))[1]
+    pid, last = known.get(pid, (0, ""))[0], ""
+    while pid > 1 and pid in known:
+        pid, last = known[pid]
+    app = re.match(r"(/.+?\.app)/Contents/", last)
+    return app[1] if app and last != program and os.path.isdir(app[1]) else ""
+
+
 def codex_tool() -> str | None:
     return shutil.which("codex", path=os.pathsep.join([os.environ.get("PATH", ""), *map(os.path.expanduser, CODEX_PLACES)]))
 

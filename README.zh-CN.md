@@ -22,7 +22,7 @@ KeyBox 把它们搬到你胸前的牌子上，谁要你拍板，它就响一声�
 ## 能干什么
 
 <p align="center">
-  <img src="docs/images/agents.zh.webp" alt="哈士奇在打字，AI 在干活，随后红色页面弹出一个问题" width="32%">
+  <img src="docs/images/agents.zh.webp" alt="哈士奇在打字，AI 在干活，打开会话列表和其中一个会话，随后红色页面弹出一个问题" width="32%">
   <img src="docs/images/assistant.zh.webp" alt="说出要求，胸牌显示缩小的 Mac 屏幕，然后给出结果" width="32%">
   <img src="docs/images/codes.zh.webp" alt="验证码、倒计时、自动输入" width="32%">
 </p>
@@ -30,6 +30,7 @@ KeyBox 把它们搬到你胸前的牌子上，谁要你拍板，它就响一声�
 - **盯着 AI 干活。** Claude Code 和 Codex，谁在干、干了多久、谁在等你，一眼就知道。
 - **当场就能回。** 同意一条命令、选个答案，或者按住说一句，不用跑回电脑前。
 - **动动嘴就行。** 按住说话，它自己在 Mac 上把事办了，写代码的活交给 Claude Code。只有危险操作才在胸牌上问你。
+- **SSH 密钥挂脖子上。** `git push` 得等你在胸牌上按一下，不管是你敲的还是 Agent 敲的。
 - **验证码自动输。** 两步验证码和密码，蓝牙直接打进任何电脑。支持从 Google 身份验证器导入。
 
 <p align="center">
@@ -37,14 +38,23 @@ KeyBox 把它们搬到你胸前的牌子上，谁要你拍板，它就响一声�
   <img src="docs/images/speed.zh.webp" alt="正在测网速" width="32%">
   <img src="docs/images/snake.zh.webp" alt="贪吃蛇" width="32%">
 </p>
+<p align="center">
+  <img src="docs/images/ssh.zh.webp" alt="git push 请求使用胸牌里的 SSH 密钥，按确定键签名" width="32%">
+  <img src="docs/images/guard.zh.webp" alt="哈士奇看门，发现动静就叫" width="32%">
+  <img src="docs/images/sunrise.zh.webp" alt="像素日出，然后闹钟响起" width="32%">
+</p>
 
 - **今天有什么事。** 下一个会几点开，外面几度，雨几点下。
 - **顺手的小工具。** 测网速、Wi-Fi 二维码、把复制的文字扫到手机、看 Mac 状态、倒计时。
+- **帮你看着工位。** 人走牌不走：有人动，哈士奇靠 Wi-Fi 就能察觉，叫两声，再把时间记下来。
+- **叫你起床。** 屏幕慢慢亮成日出，然后才响。
+- **量量离墙多远。** 声呐测距，全靠自带的喇叭和麦克风。
+- **看持仓，看行情。** Trading 212 的持仓实时更新，关注的市场也一眼看到。只读不下单，按一下就能遮住金额，还能放到主屏上。
 - **还有贪吃蛇。** 毕竟有些会，挺长的。
 
 不止这些：带二维码的名片、音乐和 PPT 遥控、智能家居按键、找蓝牙设备、看哪个 Wi-Fi 信道最挤。
 
-<img src="docs/images/more.zh.png" alt="菜单、名片、等待确认的命令、Mac 状态、信道繁忙度、寻找设备" width="100%">
+<img src="docs/images/more.zh.png" alt="菜单、名片、等待确认的命令、Mac 状态、声呐测距、寻找设备" width="100%">
 
 上面都是真实界面，只有数据是编的。想自己按按看，[点这里](https://shadowhusky.github.io/passport-keybox/?lang=zh)，浏览器里就能玩。
 
@@ -79,7 +89,7 @@ keybox hub
 ## 先说清楚
 
 - **当家门钥匙保管。** 密码和验证码都加密了，但解密的钥匙也在同一块芯片里，谁拿到胸牌谁就能用。别让它当你唯一的两步验证。
-- **哪些东西会发出去：** 开了语音助手，你说的话、命令结果和需要的截图会发给 Anthropic。录音，还有胸牌里的验证码和密码，都不会。
+- **哪些东西会发出去：** 开了语音助手，你说的话、命令结果和需要的截图会发给 Anthropic。录音，还有胸牌里的验证码和密码，都不会。行情页会向 Yahoo Finance 查询你关注的市场，但不会透露你的持仓。
 - **复制不了门禁卡。** 硬件上就没有读卡的东西。
 - **其他版本的 AI Passport** 存储布局不一样，安装程序会直接跳过，不会乱写。
 - **hub 只有 Mac 版。** 在 Windows 和 Linux 上，验证码、密码、快捷键和遥控走蓝牙，照样能用。

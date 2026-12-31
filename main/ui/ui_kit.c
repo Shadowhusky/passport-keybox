@@ -398,7 +398,10 @@ void ui_head_mid(const char *txt, int cy, int max_w, uint32_t color) {
 
 void ui_title(const char *title) {
     int font = ui_head_font(title, 154);
-    head(title, 18, 22, 162, C_TEXT, font == F_XL ? F_LB : font);
+    if (font == F_XL) font = F_LB;
+    if (ui_text_width(title, font) > 154 && s_typed_sum && !ui_moving())       // a long name goes by once
+        ui_text_marquee(title, 18, 22 - ui_font(font)->line_height / 2, 154, C_TEXT, font, s_typed_ms, now_ms());
+    else head(title, 18, 22, 162, C_TEXT, font);
     status_cluster();
     ui_rect(0, 41, SCREEN_W, 2, C_TEXT, 0);
 }
@@ -424,22 +427,26 @@ void ui_legend_tap(const char *up, const char *ok, const char *down) {
     legend_cell(168, y, 62, IC_DOWN, down, true);
 }
 
-void ui_legend_hold(const char *up, const char *down) {
+void ui_legend_hold(const char *up, const char *down) { ui_legend_held(up, T("Back", "返回"), down, false); }
+
+void ui_legend_held(const char *up, const char *ok, const char *down, bool bright) {
     int y = 293;
     ui_text(T("Hold", "长按"), 14, y, 30, AL_LEFT, C_MUTED, F_XS);
     legend_cell(44, y, 62, IC_UP, up, false);
-    legend_cell(107, y, 62, IC_DOT, T("Back", "返回"), false);
+    legend_cell(107, y, 62, IC_DOT, ok, bright);
     legend_cell(168, y, 62, IC_DOWN, down, false);
 }
 
-void ui_legend_list(void) {
+void ui_legend_list(void) { ui_legend_row(T("Move", "选择"), T("Open", "打开")); }
+
+void ui_legend_row(const char *move, const char *ok) {
     int y = 293;
     s_legend_top = 284;
     ui_icon(IC_UP, 27, y + 5, 14, C_MUTED);
     ui_icon(IC_DOWN, 27, y + 12, 14, C_MUTED);
-    ui_text(T("Move", "选择"), 38, y, 44, AL_LEFT, C_MUTED, F_XS);
+    ui_text(move, 38, y, 44, AL_LEFT, C_MUTED, F_XS);
     ui_icon(IC_DOT, 92, y + 8, 14, C_MUTED);
-    ui_text(T("Open", "打开"), 103, y, 40, AL_LEFT, C_MUTED, F_XS);
+    ui_text(ok, 103, y, 40, AL_LEFT, C_MUTED, F_XS);
     ui_text(T("Hold: Back", "长按返回"), 144, y, 76, AL_RIGHT, C_MUTED, F_XS);
 }
 
@@ -461,6 +468,8 @@ static void draw_toast(void) {
     if (cover < y - 2) ui_rect(0, cover, 226, y + h - cover, C_BG, 0);
     ui_rect(8, y - 2, 224, h + 4, C_BG, 0);
     fx_box(4, cover / 2, 112, (y + h + 2 - cover) / 2 + 1, FX_NONE);
+    int w0, w1;
+    if (fx_wave_rows(&w0, &w1) && w1 > cover && f->fx_y1 > cover) f->fx_y1 = (int16_t)cover;
     FxBox *turn = &f->turn.at;
     if (turn->w && turn->y < y + h && turn->y + turn->h > cover) turn->h = (int16_t)(turn->y < cover ? cover - turn->y : 0);
     ui_rect(10, y, 220, h, g_ui.toast_warn ? C_HOT : C_TEXT, 0);
@@ -497,10 +506,17 @@ void ui_end(void) {
             lv_obj_invalidate_area(s_canvas, &a);
         }
     }
-    int from = -1;
+    int from = -1, w0 = 0, w1 = 0;
+    bool wave = fx_wave_rows(&w0, &w1) && is->fx_y1;
+    static uint16_t tick;
+    tick = (uint16_t)(tick + 1u) | 1u;
     for (int y = 0; y <= FX_H; y++) {
         bool changed = false;
-        if (y < FX_H) {
+        if (y < FX_H && wave) {
+            bool on = y * 2 + 1 >= w0 && y * 2 < w1 && y * 2 >= is->fx_y0 && y * 2 < is->fx_y1;
+            changed = on || s_row_sum[y];
+            s_row_sum[y] = on ? tick : 0;
+        } else if (y < FX_H) {
             uint32_t sum = 0;
             if (y * 2 >= is->fx_y0 && y * 2 < is->fx_y1) {
                 uint32_t part;

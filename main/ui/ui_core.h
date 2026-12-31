@@ -64,7 +64,8 @@ enum {
     PG_AGENTS = 16,
     PG_TODAY = 17,
     PG_EXTRAS = 18,
-    PG_MENU_LAST = 18,
+    PG_HOME_PAGES = 19,
+    PG_MENU_LAST = 19,
 
     PG_TOTP_LIVE = 30,
     PG_VAULT_LIVE = 31,
@@ -95,9 +96,18 @@ enum {
     PG_WIFI_SHARE = 57,
     PG_CLIP = 58,
     PG_MAC_STATS = 59,
+    PG_ALARM = 60,
+    PG_WAKE = 61,            // the alarm rings, or the sun rises before it
+    PG_GUARD = 62,
+    PG_VITALS = 63,
+    PG_SSH_KEY = 64,
+    PG_SSH_ASK = 65,
+    PG_SONAR = 66,
+    PG_MARKET = 67,          // arg: 1 = the watchlist first
 };
 
-enum { HOME_FACES = 3 };     // rows of PG_HOME that are full-screen faces; the menu rows follow
+// PG_HOME starts with full-screen faces, the ones the owner wants in the order they were turned on; the menu rows follow.
+enum { FACE_AGENTS, FACE_TODAY, FACE_PASS, FACE_INVEST, FACE_MARKETS, FACE_MAC, FACE_KINDS, FACE_NONE = -1 };
 enum { TALK_NOTE = 1, TALK_HELD = 2, TALK_ASK = 4, TALK_MORE = 8, TALK_REPLY = 16 };   // MORE: it works on something already; REPLY: to the session on the page before
 enum { ALERTS_ALL, ALERTS_ASKS, ALERTS_OFF };
 
@@ -107,6 +117,7 @@ enum {
     CF_BOOT_STOCK = 3,
     CF_REBOOT_DEVICE = 4,
     CF_FORGET_WIFI = 5,
+    CF_FORGET_SSH = 6,
 };
 
 enum { UI_MAX_ITEMS = 32 };
@@ -145,11 +156,15 @@ void ui_toast(const char *msg, bool is_warning, uint32_t now_ms);
 void ui_recount_items(void);
 const char *ui_no_computer(void);                 // why keys cannot be sent right now
 void ui_wake(void);
+void ui_start_dark(void);                 // the alarm woke the badge at night: no light and no alerts until a press or the sunrise
+bool ui_is_dark(void);
 bool ui_is_dimmed(void);
 
 // ---------- ui_catalog.c ----------
 void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count);
 void menu_run_action(int code, int arg2);
+int  home_faces(void);                            // how many
+int  home_face(int row);                          // FACE_NONE for a row of the menu
 const char *help_card_body(int doc_id);
 const char *help_card_title(int doc_id);
 #define DOC_PAIRING       1
@@ -210,7 +225,9 @@ void ui_chip(const char *txt, int x, int y, int w, int h, uint32_t bg, uint32_t 
 void ui_bar(int x, int y, int w, int h, int permille, uint32_t color);
 void ui_legend_tap(const char *up, const char *ok, const char *down);
 void ui_legend_hold(const char *up, const char *down);    // hold OK is always Back
+void ui_legend_held(const char *up, const char *ok, const char *down, bool bright);     // except where it speaks
 void ui_legend_list(void);
+void ui_legend_row(const char *move, const char *ok);     // the same line with other words
 void ui_floor(int y);                                     // messages appear above this line
 
 #define UI_BODY_TOP   50

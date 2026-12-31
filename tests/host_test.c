@@ -2,12 +2,19 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 #include <CommonCrypto/CommonHMAC.h>
 
 #include "kb_input.h"
 #include "hid_defs.h"
 #include "totp.h"
 #include "rec_fmt.h"
+#include "ssh_ask.h"
+#include "wake_time.h"
+#include "batt_log.h"
+#include "sense.h"
+#include "sonar.h"
+#include "crypto_hash.h"
 
 static void ep_hmac(int sha256, const uint8_t *k, size_t kl,
                     const uint8_t *m, size_t ml, uint8_t *out) {
@@ -174,7 +181,189 @@ static void test_wifi_qr(void) {
     printf("[PASS] Wi-Fi code\n");
 }
 
+static const uint8_t SSH_TEST_POINT[SSH_POINT] = {
+    0x04, 0x76, 0x7f, 0xdc, 0x45, 0x08, 0x79, 0xb0, 0x6f, 0xa5, 0x79, 0x83, 0xb4, 0x41, 0x87, 0xd0, 0x51, 0xae, 0x62, 0xd7, 0x4f, 0x8b,
+    0x9f, 0x69, 0xb0, 0x3f, 0xb5, 0x2d, 0xf9, 0x9e, 0xae, 0x17, 0x0a, 0x5b, 0xe1, 0x53, 0xb4, 0xb6, 0x7b, 0xb7, 0x04, 0xe2, 0x50, 0x8d,
+    0xe1, 0xe3, 0x9e, 0x33, 0x3b, 0xc0, 0x17, 0xa2, 0x6a, 0x31, 0xb2, 0x00, 0x10, 0xa0, 0xdc, 0x67, 0xfd, 0xbd, 0x7f, 0x81, 0x36 };
+
+static size_t ssh_put(uint8_t *to, size_t at, const void *data, size_t n) {
+    to[at] = to[at + 1] = 0;
+    to[at + 2] = (uint8_t)(n >> 8);
+    to[at + 3] = (uint8_t)n;
+    memcpy(to + at + 4, data, n);
+    return at + 4 + n;
+}
+
+static size_t ssh_login(uint8_t *d, const char *user, const char *service, const uint8_t *point, bool bound) {
+    uint8_t blob[SSH_BLOB], session[32] = { 7 };
+    const char *method = bound ? "publickey-hostbound-v00@openssh.com" : "publickey";
+    size_t n = ssh_put(d, 0, session, sizeof(session));
+    d[n++] = 50;
+    n = ssh_put(d, n, user, strlen(user));
+    n = ssh_put(d, n, service, strlen(service));
+    n = ssh_put(d, n, method, strlen(method));
+    d[n++] = 1;
+    n = ssh_put(d, n, "ecdsa-sha2-nistp256", 19);
+    ssh_key_blob(point, blob);
+    n = ssh_put(d, n, blob, sizeof(blob));
+    return bound ? ssh_put(d, n, "the host's key", 14) : n;
+}
+
+static void test_ssh(void) {
+    uint8_t d[700], blob[SSH_BLOB], hash[32], other[SSH_POINT];
+    ssh_ask_t a;
+    size_t n = ssh_login(d, "git", "ssh-connection", SSH_TEST_POINT, false);
+    assert(ssh_ask_read(d, n, SSH_TEST_POINT, &a) == SSH_LOGIN && !strcmp(a.name, "git") && !a.bound);
+    for (size_t cut = 0; cut < n; cut++) assert(ssh_ask_read(d, cut, SSH_TEST_POINT, &a) == SSH_UNKNOWN);
+    d[n] = 0;
+    assert(ssh_ask_read(d, n + 1, SSH_TEST_POINT, &a) == SSH_UNKNOWN);
+    memcpy(other, SSH_TEST_POINT, sizeof(other));
+    other[9] ^= 1;
+    assert(ssh_ask_read(d, n, other, &a) == SSH_UNKNOWN);
+    n = ssh_login(d, "root", "ssh-connection", SSH_TEST_POINT, true);
+    assert(ssh_ask_read(d, n, SSH_TEST_POINT, &a) == SSH_LOGIN && !strcmp(a.name, "root") && a.bound);
+    kb_sha256_bytes((const uint8_t *)"the host's key", 14, hash);
+    assert(memcmp(a.host, hash, 32) == 0);
+    n = ssh_login(d, "root", "something-else", SSH_TEST_POINT, false);
+    assert(ssh_ask_read(d, n, SSH_TEST_POINT, &a) == SSH_UNKNOWN);
+    n = ssh_login(d, "gi t", "ssh-connection", SSH_TEST_POINT, false);
+    assert(ssh_ask_read(d, n, SSH_TEST_POINT, &a) == SSH_UNKNOWN);
+    d[0] = 0xFF;                                    // a length far beyond the end
+    assert(ssh_ask_read(d, n, SSH_TEST_POINT, &a) == SSH_UNKNOWN);
+
+    memcpy(d, "SSHSIG", 6);
+    n = ssh_put(d, 6, "git", 3);
+    n = ssh_put(d, n, "", 0);
+    n = ssh_put(d, n, "sha512", 6);
+    n = ssh_put(d, n, d + 100, 64);
+    assert(ssh_ask_read(d, n, SSH_TEST_POINT, &a) == SSH_NOTE && !strcmp(a.name, "git"));
+    assert(ssh_ask_read(d, n - 1, SSH_TEST_POINT, &a) == SSH_UNKNOWN);
+
+    // As drawn by `ssh-keygen -lv` for this key; S and E mark the start and the end.
+    static const char *const drawn[SSH_ART_H] = {
+        " .oo ..          ", " .. +.    o   . .", "   o +.  o o o  o", "  . = ... o . ++ ", "   o   .SO   *..E",
+        "        + @ =.o .", "         X @ =.  ", "          X *. . ", "            ...  " };
+    static const char marks[] = " .o+=*BOX@%&#/^";
+    ssh_art_t art;
+    ssh_key_blob(SSH_TEST_POINT, blob);
+    kb_sha256_bytes(blob, sizeof(blob), hash);
+    char print[44];
+    ssh_fingerprint(hash, print);
+    assert(!strcmp(print, "QIhkPdqW1h817szUR26emuCE/QmXOcoccsucvR3UR+0"));
+    ssh_art(hash, SSH_ART_STEPS, &art);
+    for (int y = 0; y < SSH_ART_H; y++) for (int x = 0; x < SSH_ART_W; x++) {
+        char c = marks[art.cell[y][x]];
+        if (x == SSH_ART_W / 2 && y == SSH_ART_H / 2) c = 'S';
+        if (x == art.x && y == art.y) c = 'E';
+        assert(c == drawn[y][x]);
+    }
+    printf("[PASS] SSH requests and the picture of a key\n");
+}
+
+static void test_wake(void) {
+    const uint32_t fri = 1798761600u;               // Friday, 1 January 2027, 00:00
+    assert(wake_in(fri, 450, WAKE_ONCE) == 450 * 60);
+    assert(wake_in(fri + 450 * 60, 450, WAKE_DAILY) == 86400);
+    assert(wake_in(fri + 450 * 60 - 1, 450, WAKE_WORKDAYS) == 1);
+    assert(wake_in(fri + 450 * 60, 450, WAKE_WORKDAYS) == 3 * 86400);
+    assert(wake_in(fri + 86400, 0, WAKE_WORKDAYS) == 2 * 86400);
+    assert(wake_nap(0) == 0 && wake_nap(200) == 0);
+    for (int off = -5; off <= 5; off += 5) {        // a clock that is 5 % wrong still wakes in time
+        uint32_t left = 3 * 86400;
+        for (int i = 0; wake_nap(left); i++) {
+            uint32_t slept = wake_nap(left) * (uint32_t)(100 + off) / 100;
+            assert(slept < left && i < 8);
+            left -= slept;
+        }
+        assert(left > 60 && left < 600);
+    }
+    printf("[PASS] alarm times\n");
+}
+
+static void test_battery(void) {
+    static batt_log_t l;
+    memset(&l, 0xA5, sizeof(l));                    // what the memory holds after power was lost
+    assert(batt_minutes_left(&l) == -1 && !batt_charging(&l));
+    uint32_t t = 1798761600u;
+    for (int i = 0; i <= 24; i++) batt_log_add(&l, t + (uint32_t)i * 300, 90 - i / 2);     // 12 % in 2 hours
+    assert(l.n == 25 && batt_minutes_left(&l) == 78 * 120 / 12);
+    batt_log_add(&l, t + 24 * 300 + 200, 10);
+    assert(l.n == 25);
+    batt_log_add(&l, t + 30 * 300, 70);
+    assert(l.n == 31 && l.soc[29] == BATT_GAP && l.soc[30] == 70 && batt_minutes_left(&l) == -1);
+    batt_log_add(&l, t + 31 * 300, 71);
+    assert(batt_charging(&l) && batt_minutes_left(&l) == -1);
+    for (int i = 32; i < 700; i++) batt_log_add(&l, t + (uint32_t)i * 300, 50);
+    assert(l.n == BATT_SLOTS && !batt_charging(&l));
+    batt_log_add(&l, t, 40);
+    assert(l.n == 1);
+    printf("[PASS] battery log\n");
+}
+
+// Echoes over two paths; `move` turns the second one, as a body in the room does.
+static void room(int8_t raw[SENSE_RAW], double move, int gain) {
+    for (int k = 0; k < 64; k++) {
+        double c = k < 32 ? k : k - 64, a = 1 + 0.5 * cos(c * 0.21 + 1 + move);
+        raw[k * 2 + 1] = (int8_t)(a * gain + rand() % 3 - 1);
+        raw[k * 2] = (int8_t)(rand() % 3 - 1);
+    }
+}
+
+static void test_sense(void) {
+    sense_t s;
+    int8_t raw[SENSE_RAW];
+    srand(7);
+    sense_start(&s);
+    for (int i = 0; i < SENSE_LEARN + 2000; i++) {
+        room(raw, 0, 25 + rand() % 30);             // the gain changes all the time, the room does not
+        (void)sense_frame(&s, raw);
+        assert(!sense_moved(&s));
+    }
+    assert(!sense_learning(&s));
+    for (int i = 0; i < 80; i++) {                  // the router changes between its aerials
+        room(raw, i / 20 % 2 ? 1.5 : 0, 40);
+        (void)sense_frame(&s, raw);
+        assert(!sense_moved(&s));
+    }
+    int n = 0;
+    while (!sense_moved(&s) && n < 200) { room(raw, n++ * 0.3, 40); (void)sense_frame(&s, raw); }
+    assert(n >= 14 && n < 30);
+    for (int i = 0; i < 200; i++) { room(raw, n++ * 0.3, 40); (void)sense_frame(&s, raw); }
+    assert(sense_moved(&s));
+    for (int i = 0; i < 60; i++) { room(raw, n * 0.3, 40); (void)sense_frame(&s, raw); }
+    assert(!sense_moved(&s));
+    printf("[PASS] movement in a room\n");
+}
+
+static void test_sonar(void) {
+    static sonar_t s;
+    static sonar_view_t v;
+    static int16_t x[SONAR_HEAR];
+    sonar_init(&s);
+    sonar_start(&s);
+    while (!sonar_work(&s, x, 200)) {}
+    assert(!sonar_view(&s, &v));
+    for (int cm = 0; cm <= 290; cm += 29) {
+        int at = 210 + cm, echo = at + (cm * SONAR_HZ * 2 + 17150) / 34300;
+        for (int i = 0; i < SONAR_HEAR; i++) x[i] = (int16_t)(i * 7919 % 41 - 20);
+        for (int i = 0; i < SONAR_CHIRP; i++) {
+            x[at + i] = (int16_t)(x[at + i] + s.wave[i] / 2);
+            if (cm) x[echo + i] = (int16_t)(x[echo + i] + s.wave[i] / 16);
+        }
+        sonar_start(&s);
+        while (!sonar_work(&s, x, 200)) {}
+        assert(sonar_view(&s, &v));
+        assert(abs(v.cm - cm) <= 1);
+    }
+    printf("[PASS] distance by sound\n");
+}
+
 int main(void) {
+    test_ssh();
+    test_wake();
+    test_battery();
+    test_sense();
+    test_sonar();
     test_wifi_qr();
     test_shortcuts_and_utf8();
     test_keys();

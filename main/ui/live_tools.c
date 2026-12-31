@@ -24,7 +24,7 @@ static uint8_t s_was[HISTORY];       // percent of the processor, or how fast th
 static float s_top_speed;
 static uint32_t s_was_ms;
 
-bool tool_live_owns(int page) { return page >= PG_SPEED && page <= PG_MAC_STATS; }
+bool tool_live_owns(int page) { return (page >= PG_SPEED && page <= PG_MAC_STATS) || page == PG_MARKET; }
 
 static const char *title(void) {
     switch (s_page) {
@@ -139,7 +139,8 @@ static void draw_speed(uint32_t now) {
 // ---------- status ----------
 
 static void draw_stats(void) {
-    if (trouble()) { back_hint(); return; }
+    if (g_ui.page == PG_MAC_STATS) back_hint();
+    if (trouble()) return;
     const link_stats_t *r = &s_got.stats;
     if (s_state == WAITING) ui_text(T("Asking the Mac...", "正在问 Mac…"), 18, 78, 204, AL_LEFT, C_TEXT, F_M);
     else {
@@ -163,7 +164,6 @@ static void draw_stats(void) {
             line(r->top[i].name, v, 219 + i * 20);
         }
     }
-    back_hint();
 }
 
 // ---------- codes ----------
@@ -222,62 +222,14 @@ static void draw(uint32_t now) {
 
 // ---------- page ----------
 
-void tool_live_enter(int page, int param) {
-    uint32_t now = g_ui.last_activity_ms;
-    s_page = page;
-    memset(s_was, 0, sizeof(s_was));
-    s_state = link_kind() == LINK_NONE ? NO_MAC : WAITING;
-    s_testing = false;
-    s_since = now;
-    memset(&s_got, 0, sizeof(s_got));
-    if (page == PG_SPEED) {
-        s_seq = link_speed(NULL);
-    } else if (page == PG_CLIP) {
-        s_seq = link_clip(NULL);
-        ask("clip", now);
-    } else if (page == PG_MAC_STATS) {
-        s_seq = link_stats(NULL);
-        ask("stats", now);
-    }
-    if (page == PG_SPEED && param) tool_live_key(KB_ACT_TAP, KB_BTN_OK);     // opened by voice: it starts by itself
-    draw(now);
-}
-
-void tool_live_leave(void) {
-    if (s_page == PG_SPEED && s_testing) (void)link_tool("stop");
-    if (s_page == PG_WIFI_SHARE || s_page == PG_CLIP) ui_qr_hide();
-    if (s_page == PG_CLIP) link_clip_forget();
-    memset(&s_got, 0, sizeof(s_got));
-    s_page = 0;
-}
-
-void tool_live_key(int kind, int btn) {
-    uint32_t now = g_ui.last_activity_ms;
-    if (s_page != PG_SPEED || kind != KB_ACT_TAP || btn != KB_BTN_OK || s_state >= NO_MAC) return;
-    s_draw_now = true;
-    s_testing = !s_testing;
-    s_got.speed = (link_speed_t){0};
-    memset(s_was, 0, sizeof(s_was));
-    s_top_speed = 0;
-    s_since = now;
-    s_state = WAITING;
-    s_seq = link_speed(NULL);
-    ask(s_testing ? "speed" : "stop", now);
-    if (s_state == NO_MAC) s_testing = false;
-}
-
 static void lose_mac(int state) {
     s_state = state;
     s_testing = false;
     s_draw_now = true;
 }
 
-void tool_live_tick(uint32_t now) {
+static void news(uint32_t now) {
     bool linked = link_kind() != LINK_NONE;
-    if (s_page == PG_WIFI_SHARE) {
-        if (s_draw_now || ui_moving()) draw(now);
-        return;
-    }
     if (!linked && s_state != NO_MAC && !(s_page == PG_CLIP && s_state == READY)) lose_mac(NO_MAC);
     if (linked && s_state == NO_MAC) {                    // it came back
         s_state = WAITING;
@@ -309,5 +261,71 @@ void tool_live_tick(uint32_t now) {
     bool waits = s_page == PG_SPEED ? s_testing : s_state == WAITING;
     if (waits && linked && now - s_asked > ANSWER_MS) lose_mac(NO_ANSWER);
     if (s_page == PG_MAC_STATS && s_state == READY && !ui_is_dimmed() && now - s_asked >= STATS_MS) ask("stats", now);
+}
+
+void stats_face(uint32_t now) {
+    static uint32_t seen;
+    if (s_page != PG_MAC_STATS || now - seen > 1500u) {
+        s_page = PG_MAC_STATS;
+        memset(s_was, 0, sizeof(s_was));
+        memset(&s_got, 0, sizeof(s_got));
+        s_state = link_kind() == LINK_NONE ? NO_MAC : WAITING;
+        s_seq = link_stats(NULL);
+        ask("stats", now);
+    }
+    seen = now;
+    news(now);
+    draw_stats();
+}
+
+void tool_live_enter(int page, int param) {
+    uint32_t now = g_ui.last_activity_ms;
+    s_page = page;
+    if (page == PG_MARKET) { market_open(param, now); market_tick(now); return; }
+    memset(s_was, 0, sizeof(s_was));
+    s_state = link_kind() == LINK_NONE ? NO_MAC : WAITING;
+    s_testing = false;
+    s_since = now;
+    memset(&s_got, 0, sizeof(s_got));
+    if (page == PG_SPEED) {
+        s_seq = link_speed(NULL);
+    } else if (page == PG_CLIP) {
+        s_seq = link_clip(NULL);
+        ask("clip", now);
+    } else if (page == PG_MAC_STATS) {
+        s_seq = link_stats(NULL);
+        ask("stats", now);
+    }
+    if (page == PG_SPEED && param) tool_live_key(KB_ACT_TAP, KB_BTN_OK);     // opened by voice: it starts by itself
+    draw(now);
+}
+
+void tool_live_leave(void) {
+    if (s_page == PG_SPEED && s_testing) (void)link_tool("stop");
+    if (s_page == PG_WIFI_SHARE || s_page == PG_CLIP) ui_qr_hide();
+    if (s_page == PG_CLIP) link_clip_forget();
+    memset(&s_got, 0, sizeof(s_got));
+    s_page = 0;
+}
+
+void tool_live_key(int kind, int btn) {
+    uint32_t now = g_ui.last_activity_ms;
+    if (s_page == PG_MARKET) { market_key(kind, btn, now); return; }
+    if (s_page != PG_SPEED || kind != KB_ACT_TAP || btn != KB_BTN_OK || s_state >= NO_MAC) return;
+    s_draw_now = true;
+    s_testing = !s_testing;
+    s_got.speed = (link_speed_t){0};
+    memset(s_was, 0, sizeof(s_was));
+    s_top_speed = 0;
+    s_since = now;
+    s_state = WAITING;
+    s_seq = link_speed(NULL);
+    ask(s_testing ? "speed" : "stop", now);
+    if (s_state == NO_MAC) s_testing = false;
+}
+
+void tool_live_tick(uint32_t now) {
+    if (s_page == PG_MARKET) { market_tick(now); return; }
+    if (s_page != PG_WIFI_SHARE) news(now);
     if (s_draw_now || ui_moving() || (s_testing && now - s_drawn >= 45u)) draw(now);
 }

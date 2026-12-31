@@ -77,6 +77,27 @@ def words(content) -> str:
     return "\n".join(b.get("text") or "" for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
 
 
+def doing(tool: str, given: dict) -> tuple[str, str]:
+    """A step of a session in two parts: the kind of work, and on what."""
+    def value(key: str) -> str:
+        return one_line(str(given.get(key) or ""))
+    if tool == "Bash":
+        return "run", value("description") or one_line(str(given.get("command") or "").strip().split("\n")[0])
+    if tool in ("Edit", "Write", "NotebookEdit"):
+        return "edit", os.path.basename(value("file_path") or value("notebook_path"))
+    if tool == "Read":
+        return "read", os.path.basename(value("file_path"))
+    if tool in ("Grep", "Glob"):
+        return "find", value("pattern")
+    if tool == "WebSearch":
+        return "web", value("query")
+    if tool == "WebFetch":
+        return "web", re.sub(r"^https?://(?:www\.)?([^/]+).*$", r"\1", value("url"))
+    if tool in ("Agent", "Task"):
+        return "help", value("description")
+    return "use", re.sub(r"[_-]+", " ", tool.rpartition("__")[2])
+
+
 class ClaudeTalk:
     """The last turn of a Claude Code conversation. Feed it lines from any point on."""
 
@@ -86,6 +107,7 @@ class ClaudeTalk:
         self.message = None
         self.limit = None
         self.stopped = False
+        self.step, self.steps = ("", ""), 0
         self.pending: dict[str, tuple[float, str]] = {}
 
     @property
@@ -122,6 +144,7 @@ class ClaudeTalk:
         self.text = self.error = ""
         self.message = self.limit = None
         self.stopped = False
+        self.step, self.steps = ("", ""), 0
         self.pending.clear()
 
     def _asked(self, text: str, at: float) -> None:
@@ -179,6 +202,9 @@ class ClaudeTalk:
                 self.message, self.text_at = message.get("id"), at
             elif block.get("type") == "tool_use" and block.get("name") in QUESTION_TOOLS:
                 self.pending[block.get("id")] = (at, self._question(block.get("input") or {}))
+            elif block.get("type") == "tool_use":
+                given = block.get("input")
+                self.step, self.steps = doing(str(block.get("name") or ""), given if isinstance(given, dict) else {}), self.steps + 1
 
     @staticmethod
     def _question(given: dict) -> str:
@@ -328,7 +354,9 @@ class Agent:
         self.at = self.began = 0.0
         self.ask = self.text = ""
         self.busy = 0
+        self.step, self.steps = ("", ""), 0
         self.folder = ""
+        self.pid = 0
         self.is_job = False        # it runs in the background, without a window
         self.is_open = False       # it waits inside of its turn, so the question does not age
 
@@ -464,7 +492,8 @@ class AgentWatch:
                 agent.tag = str(info.get("name") or "").rpartition("-")[2]
             agent.folder, agent.is_job = str(info.get("cwd") or ""), info.get("kind") == "bg"
             self._claude_state(agent, info, talk, now)
-            agent.ask = talk.ask
+            agent.pid = int(info.get("pid") or 0)
+            agent.ask, agent.step, agent.steps = talk.ask, talk.step, talk.steps
             agent.busy = tail.busy if path else 0
             agents.append(agent)
         for agent in agents:
@@ -655,6 +684,8 @@ class AgentWatch:
             return None
         message = {"t": "agent", "id": agent.id, "name": cut(agent.name, 60), "st": agent.st, "at": int(agent.at),
                    "ask": cut(one_line(agent.ask), 160, "…"), "text": self._shown(agent, 640)}
+        if agent.st == "work" and agent.step[0]:
+            message |= {"do": agent.step[0], "on": cut(agent.step[1], 60, "…"), "i": agent.steps}
         if is_read and agent.st in ("done", "ask") and not agent.is_open:
             self.seen[agent.id] = agent.at
         return message

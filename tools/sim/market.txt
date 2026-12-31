@@ -1,0 +1,122 @@
+mac 1
+wait 300
+open 11 0
+tap 1
+tap 1
+shot a-tools
+market 1 700
+open 67 0
+shot b-asking
+wait 1200
+shot b-held
+wait 1100
+tap 1
+shot b-second
+tap 1
+tap 1
+shot b-row-markets
+tap 1
+shot b-row-hide
+tap 2
+shot b-hidden
+hold 0
+tap 2
+wait 900
+shot c-hidden
+tap 2
+hold 1
+tap 2
+hold 0
+market 1 0
+tap 2
+wait 700
+shot c-held
+tap 1
+wait 700
+shot c-new
+tap 1
+wait 700
+shot c-loss
+hold 2
+shot c-back
+tap 1
+tap 2
+wait 900
+shot d-markets
+hold 1
+wait 300
+shot d-last
+hold 0
+tap 2
+wait 900
+shot e-gold
+tap 1
+tap 1
+tap 1
+wait 700
+shot e-oil
+tap 2
+shot e-list
+market 2 0
+wait 2500
+shot f-offline
+open 67 0
+wait 500
+shot f-held-offline
+tap 2
+wait 500
+shot f-quote-offline
+market 3 0
+open 67 0
+wait 500
+shot g-nokey
+tap 2
+wait 500
+shot g-to-markets
+market 4 0
+open 67 0
+wait 500
+shot g-refused
+market 5 0
+open 67 1
+wait 500
+shot g-nowatch
+market 1 0
+empty 1
+open 67 0
+wait 500
+shot g-empty
+empty 0
+mute 1
+open 67 0
+wait 12500
+shot h-noanswer
+mute 0
+wait 2500
+shot h-again
+mac 0
+wait 300
+shot h-nomac
+mac 1
+wait 900
+shot h-back
+long 1
+open 67 0
+wait 900
+shot i-long
+tap 1
+wait 2500
+shot i-long-name
+tap 2
+wait 700
+shot i-long-quote
+open 67 1
+wait 700
+shot i-long-markets
+hold 1
+wait 300
+shot i-long-last
+tap 0
+tap 2
+wait 700
+shot i-long-gold

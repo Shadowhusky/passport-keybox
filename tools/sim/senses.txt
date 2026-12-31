@@ -1,0 +1,164 @@
+mac 1
+radio 2 1
+sshkey 0
+open 64 0
+wait 600
+shot a-nokey
+tap 2
+wait 900
+shot a-listens
+wait 1400
+wait 700
+shot a-draws
+wait 2000
+shot a-key
+tap 2
+wait 500
+shot a-again
+hold 1
+wait 300
+shot a-delete
+hold 2
+face 0
+sign 1 git github.com git_push
+wait 700
+shot b-login
+tap 2
+wait 300
+shot b-signed
+wait 1200
+state
+open 64 0
+wait 2500
+shot b-used
+face 0
+sign 2 git - git_commit
+wait 700
+shot b-commit
+tap 0
+state
+sign 1 WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW a-very-long-host-name.internal.example.co a-very-long-program-name-xx
+wait 700
+shot b-long
+hold 2
+state
+sign 1 git github.com git_push,_Claude_Code
+wait 700
+shot b-agent
+hold 2
+sign 1 root - ssh
+wait 24000
+shot b-unknown
+sign 0
+wait 300
+state
+sign 1 git github.com ssh
+wait 31000
+state
+open 30 0
+sign 1 git github.com ssh
+wait 400
+shot b-busy
+hold 2
+wait 500
+state
+hold 2
+open 60 0
+wait 400
+shot c-alarm
+tap 0
+wait 300
+tap 2
+wait 400
+shot c-minute
+tap 1
+tap 1
+tap 2
+wait 400
+shot c-repeat
+tap 0
+wait 300
+shot c-once
+hold 0
+wait 300
+shot c-off
+hold 0
+hold 1
+shot c-sleep
+hold 2
+hold 2
+state
+open 63 0
+wait 300
+shot d-vitals-start
+wait 1200
+shot d-vitals
+long 1
+battery 9
+open 63 0
+wait 1500
+shot d-vitals-long
+long 0
+empty 1
+radio 1 0
+open 63 0
+wait 1500
+shot d-vitals-new
+empty 0
+battery 93
+open 62 0
+shot e-nowifi
+radio 2 1
+quiet 1
+open 62 0
+shot e-guard
+tap 0
+shot e-silent
+tap 0
+tap 2
+wait 3000
+shot e-leave
+wait 9000
+shot e-learn
+wait 20000
+shot e-watch
+stir 70
+wait 700
+shot e-alert
+alert 0 0
+wait 500
+wait 9000
+stir 0
+wait 20000
+shot e-after
+quiet 0
+wait 6000
+shot e-noise
+quiet 1
+wait 9000
+tap 2
+wait 300
+shot e-log
+tap 1
+wait 300
+shot e-cleared
+hold 2
+wall 142
+open 66 0
+wait 200
+shot f-start
+wait 3000
+shot f-sonar
+wall 264
+wait 3000
+shot f-far
+tap 2
+wait 200
+shot f-kept
+tap 2
+wall 0
+wait 3000
+shot f-things
+wall -1
+wait 4000
+shot f-deaf

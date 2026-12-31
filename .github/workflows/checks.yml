@@ -14,12 +14,12 @@ jobs:
       - name: Plain C parts
         run: |
           mkdir -p build-host
-          clang -std=c11 -O2 -Wall -Wextra -I main/core tests/host_test.c main/core/kb_input.c main/core/hid_defs.c main/core/totp.c main/core/rec_fmt.c -o build-host/host_tests
+          clang -std=c11 -O2 -Wall -Wextra -I main/core tests/host_test.c main/core/kb_input.c main/core/hid_defs.c main/core/totp.c main/core/rec_fmt.c main/core/crypto_hash.c main/core/ssh_ask.c main/core/wake_time.c main/core/batt_log.c main/core/sense.c main/core/sonar.c -o build-host/host_tests
           ./build-host/host_tests
       - name: Typing engine
         run: python tests/run_hid_sim.py
       - name: Every page, both languages
-        run: python tools/sim/run.py tools/sim/pages.txt tools/sim/faces.txt tools/sim/assistant.txt tools/sim/answers.txt tools/sim/tools.txt tools/sim/flows.txt tools/sim/stress.txt > pages.log || { grep PROBLEM pages.log; exit 1; }
+        run: python tools/sim/run.py tools/sim/pages.txt tools/sim/faces.txt tools/sim/assistant.txt tools/sim/answers.txt tools/sim/tools.txt tools/sim/flows.txt tools/sim/stress.txt tools/sim/sessions.txt tools/sim/senses.txt tools/sim/alarm.txt tools/sim/market.txt tools/sim/home.txt > pages.log || { grep PROBLEM pages.log; exit 1; }
       - name: Installer
         run: python tests/test_install.py
   firmware:

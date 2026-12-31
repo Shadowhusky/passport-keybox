@@ -24,6 +24,7 @@ typedef struct { int kind; bool ok; int http; } net_result_t;
 uint32_t net_tools_result(net_result_t *out);
 // Trigger background NTP UDP time sync (pool.ntp.org -> time.google.com, UTC settimeofday).
 // Returns 1 queued, 0 already pending/running or queue full. UI clock getters should read time(NULL) + store_tz_min()*60.
+uint32_t net_tools_clock_syncs(void);  // how often the clock was set from a time server
 int  net_tools_sync_now(bool quiet);   // quiet: the badge shows no message about it
 
 // Synchronous HTTP helper (blocking network I/O up to timeout_ms: NEVER call directly from LVGL/UI thread).

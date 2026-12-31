@@ -172,11 +172,60 @@ def set_ai_key(given: str) -> None:
     print("Voice assistant is on. Hold OK on the badge's home screen and say what to do.")
 
 
+def set_t212_key(given: str) -> None:
+    import keybox_markets as markets
+    if given == "off":
+        markets.KEY_FILE.unlink(missing_ok=True)
+        print("Trading 212 is off, its key is deleted from this Mac")
+        return
+    if given:
+        raise SystemExit("Leave the key out of the command, so that it stays out of your shell history: keybox hub-set --t212-key")
+    ask = getpass.getpass if sys.stdin.isatty() else lambda _: sys.stdin.readline()
+    key = ask("Trading 212 API key ID (not shown): ").strip(), ask("Secret key (not shown): ").strip()
+    if not all(key):
+        raise SystemExit("Both parts are needed: the key ID and the secret key")
+    try:
+        held = len(markets.ask_t212("positions", key))
+    except markets.Refused:
+        raise SystemExit("Trading 212 refuses this key. It needs a live Invest or ISA account and the permissions Account data and Portfolio.") from None
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Trading 212 did not answer ({type(error).__name__}), nothing is saved") from None
+    markets.KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    markets.KEY_FILE.unlink(missing_ok=True)
+    with os.fdopen(os.open(markets.KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        json.dump({"key": key[0], "secret": key[1]}, file)
+    print(f"Trading 212 is on, holdings: {held}. On the badge: Tools, Investments")
+
+
+def set_watch(given: str, config: dict) -> None:
+    import keybox_markets as markets
+    if given == "default":
+        config.pop("watch", None)
+        print("Watching: " + ", ".join(markets.DEFAULT))
+        return
+    names = [] if given == "off" else [name for name in given.replace(",", " ").split() if name]
+    if wrong := [name for name in names if not markets.SYMBOL.fullmatch(name)]:
+        raise SystemExit(f"Not a symbol: {wrong[0]}")
+    symbols = {name: markets.KNOWN.get(name.lower(), (name,))[0] for name in names}
+    try:
+        found = markets.ask_quotes(list(symbols.values())) if names else {}
+    except (OSError, ValueError):
+        found = {}
+    if lost := [name for name, symbol in symbols.items() if not (found.get(symbol) or {}).get("fulldayPrice") and not (found.get(symbol) or {}).get("close")]:
+        raise SystemExit(f"No price found for {', '.join(lost)}. Known names: {', '.join(markets.KNOWN)}; anything else as Yahoo Finance writes it, such as TSLA")
+    config["watch"] = names
+    print("Watching: " + (", ".join(names) or "nothing"))
+
+
 def hub_set(a: argparse.Namespace) -> None:
     import keybox_today as today
     config = today.load_config()
-    if a.city is None and a.calendar is None and a.notes is None and a.ai_key is None and a.ai_model is None:
-        raise SystemExit("Usage: keybox hub-set [--city CITY|off] [--calendar on|off] [--notes FILE] [--ai-key [off]] [--ai-model fast|strong|MODEL]")
+    if a.city is None and a.calendar is None and a.notes is None and a.ai_key is None and a.ai_model is None and a.t212_key is None and a.watch is None:
+        raise SystemExit("Usage: keybox hub-set [--city CITY|off] [--calendar on|off] [--notes FILE] [--ai-key [off]] [--ai-model fast|strong|MODEL] [--t212-key [off]] [--watch NAMES|default|off]")
+    if a.t212_key is not None:
+        set_t212_key(a.t212_key)
+    if a.watch is not None:
+        set_watch(a.watch, config)
     if a.ai_key is not None:
         set_ai_key(a.ai_key)
     if a.ai_model is not None:
@@ -463,7 +512,7 @@ def build_command(a: argparse.Namespace) -> dict:
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keybox",
-        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, hub-set, hub-status, hub-install, hub-uninstall, voice, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
+        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, ssh, hub-set, hub-status, hub-install, hub-uninstall, voice, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
     )
     p.add_argument("verb", help="Action verb")
     p.add_argument("rest", nargs="*", help="Positional arguments for that verb")
@@ -490,6 +539,8 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--notes", default=None)
     p.add_argument("--ai-model", help="fast (Haiku, the default), strong (Sonnet, about 20 times the price), or a model name")
     p.add_argument("--ai-key", nargs="?", const="", default=None, help="turns the voice assistant on: asks for an Anthropic API key; off removes it")
+    p.add_argument("--t212-key", nargs="?", const="", default=None, help="shows your Trading 212 holdings on the badge: asks for an API key; off removes it")
+    p.add_argument("--watch", default=None, help="the markets on the badge, such as gold,us100,btc,TSLA")
     p.add_argument("--name", default=None)
     p.add_argument("--line", default=None)
     p.add_argument("--link", default=None)
@@ -512,6 +563,10 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         return "done"
     if cmd == "agents":
         agents_command(args)
+        return "done"
+    if cmd == "ssh":
+        import keybox_ssh
+        keybox_ssh.command(args.rest)
         return "done"
     if cmd == "hub-set":
         hub_set(args)

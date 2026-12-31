@@ -16,11 +16,17 @@ CLIPS = {
 face 0
 wait 2500
 film f
-wait 3600
-alert 0 200
-wait 4300
+wait 2600
+tap 2
+wait 1500
 tap 1
-wait 600
+wait 1500
+tap 2
+wait 2600
+tap 2
+wait 1500
+alert 0 200
+wait 3400
 """,
     "assistant": """
 ai 1
@@ -55,6 +61,10 @@ wait 3400
     "meter": "radio 2 1\nopen 35 0\nwait 1000\nfilm f\nwait 3600\n",
     "finder": "open 10 0\nwait 1500\nhold 1\ntap 0\ntap 0\ntap 0\ntap 2\nwait 2500\nfilm f\nwait 4500\n",
     "status": "open 59 0\nwait 60000\nfilm f\nwait 4500\n",
+    "ssh": "mac 1\nradio 2 1\nsshkey 1\nface 0\nwait 2500\nfilm f\nwait 900\nsign 1 git github.com git_push,_Claude_Code\nwait 3600\ntap 2\nwait 2600\n",
+    "guard": "quiet 1\nradio 2 1\nopen 62 0\ntap 2\nwait 30000\nfilm f\nwait 2600\nstir 70\nwait 700\nstir 0\nwait 6500\n",
+    "sunrise": "radio 2 1\nsleep 60\nopen 60 0\ntap 0\ntap 2\ntap 2\ntap 0\ntap 0\nhold 2\nface 0\nlater 3500\nlater 240\nwait 600\npace 1000\nfilm f\n" + "later 2\n" * 90 + "pace 60\nwait 1800\n",
+    "sonar": "wall 262\nopen 66 0\nwait 1500\nfilm f\nwait 60\n",
     "menu": "face 3\nfilm f\nwait 4000\n",
     "ask": "ai 1\nface 0\nhold 2\nwait 900\nrelease 2\nask may|{Delete the old installers in Downloads|删除“下载”里的旧安装包}|find ~/Downloads -name \"*.dmg\" -mtime +30 -delete\nwait 400\nfilm f\nwait 60\n",
 }

@@ -39,9 +39,11 @@ Wi-Fi and Bluetooth take turns, because the chip does not have the memory for bo
 
 ### Home screen
 
-UP and DOWN flip through three faces, then the menu.
+UP and DOWN flip through the pages, then the menu. You choose the pages: **Settings, Home pages** turns on Agents, Today, Name card, Investments, Markets and Mac status. The one you turn on first comes first.
 
-- **Agents**: every Claude Code and Codex session on your Mac, which ones work, for how long, and which ones wait. OK opens the list, OK again shows what you asked and the last words of the answer. When an agent asks something, or a job of a minute or more is done, the badge chimes and shows it. Settings, Agent alerts limits this to questions or turns it off.
+- **Agents**: every Claude Code and Codex session on your Mac, which ones work, for how long, and which ones wait. OK opens the list: the marked session shows its last words below, and the ones that wait for you come first. When an agent asks something, or a job of a minute or more is done, the badge chimes and shows it. Settings, Agent alerts limits this to questions or turns it off.
+  - **Open a session** with OK: the step it is at right now, its last words, and what you asked. Hold Up or Down to go to the next session.
+  - **OK opens its menu**: send a quick answer ("Yes, go ahead", "Go on", "Check it once more"), speak to it, have its words read out, bring its window to the front on the Mac, or stop a job that the voice assistant started.
   - **Answer from the badge**: open the session, then
     - a question with options: Up and Down move, OK sends the marked one;
     - a command that needs your yes: the badge shows the whole command. OK allows it this once, Down refuses, Up leaves it for later;
@@ -80,6 +82,11 @@ UP and DOWN flip through three faces, then the menu.
 - **Shortcuts**: 24 places, 12 filled in. A key combination (`cmd+shift+4`), a media key (`c:mute`) or a line of text (`text:Hello`).
 - **HTTP keys**: 8 buttons that call a web address, for Home Assistant, webhooks and similar.
 - **Wake a PC**: 4 computers, by Wake-on-LAN.
+- **SSH key**: a key that is made in the badge and never leaves it. `ssh` and `git push` wait until you press OK, and the badge shows the server, the user and the program that asks.
+  - Make it on the badge: Keys, SSH key. Then run `keybox ssh on` on the Mac, and `keybox ssh` to see the public key. Add that to GitHub or to `~/.ssh/authorized_keys` on your server.
+  - `keybox ssh on` adds a marked block to `~/.ssh/config` and keeps a copy of the file. `keybox ssh on github.com my-server` limits it to these hosts, `keybox ssh off` takes the block out. Your other keys keep working.
+  - It needs the hub. For signed commits: `git config gpg.format ssh`, `git config user.signingkey ~/.config/keybox/ssh.pub`, and start Git with `SSH_AUTH_SOCK=~/.config/keybox/ssh.sock`.
+  - The key is not in `keybox backup`. Keep a second way into your servers.
 - **Generator**: password, hex key, UUID, dice and coin. Nothing is stored. Hold UP types the result.
 
 ### Remote
@@ -100,6 +107,17 @@ UP and DOWN flip through three faces, then the menu.
 - **Speed test**: download, upload and response time of the Mac's internet connection, with Apple's own test. The hub runs it. It takes 10 seconds and uses several hundred MB on a fast line, so it starts only when you press OK.
 - **Share Wi-Fi**: the saved network as a code that phones join with. The code contains the password, so show it only to people you would tell it to.
 - **Copied text as code**: whatever you copied on the Mac, up to 330 bytes, for a phone to scan. Text that a password manager marked as secret is not shown.
+- **Alarm**: once, every day or Monday to Friday. Hold DOWN there and the badge sleeps deeply until the alarm, so the battery lasts for days. A sunrise fills the screen for five minutes, then a tune plays. Any button snoozes for nine minutes, holding OK stops it. The voice assistant sets it too: "wake me at half past seven".
+- **Guard dog**: put the badge on your desk and leave the room. It notices people by how they change the Wi-Fi signal, and it hears noise. Then it barks, keeps a list with times, and the hub shows a notification on the Mac. UP makes it silent.
+  - It learns the empty room for 15 seconds first. The badge restarts for this, which takes a few seconds.
+  - It is a watchful pet, not an alarm system: someone who moves very little, or is far from the badge and the router, can go unnoticed. Without Wi-Fi it only hears. Nothing is recorded.
+- **Sonar**: how far it is to the wall, up to 3 m. The speaker chirps four times a second, the microphone hears the echoes, and the screen draws them. The red arc is the clearest one. OK keeps the number. Large, hard surfaces work best; curtains and people swallow the sound.
+- **Investments**: your Trading 212 holdings, and the markets you follow. The Mac fetches the prices and the badge shows them, new every 2 seconds for holdings and every 5 for markets.
+  - `keybox hub-set --t212-key` asks for a Trading 212 API key (in its app: Settings, API) and keeps it in `~/.config/keybox/trading212.json`. Give the key only the permissions Account data and Portfolio: KeyBox reads and never trades. `--t212-key off` removes it.
+  - Trading 212 opens its API to Invest and Stocks ISA accounts, not to CFD. **Markets** therefore shows the markets themselves: gold, US 100, US 500, oil, EUR/USD and Bitcoin, from Yahoo Finance. These are not Trading 212's own buy and sell prices, and futures (gold, oil, the US indices) arrive late, so do not trade by them.
+  - `keybox hub-set --watch gold,us100,btc,TSLA` chooses others. Yahoo learns which markets you follow, never what you hold: the lines of your holdings are drawn from prices the hub has seen itself, so they begin when the hub starts.
+  - **Hide amounts**, the last row, covers your total, shares and gains, and leaves the percentages. The badge remembers it.
+- **Vitals**: battery of the last 24 hours and how long it will last, voltage, chip temperature, Wi-Fi signal, free memory.
 - **Mac status**: processor, memory, free disk space and the three busiest apps. Percentages are of the whole Mac.
 
 Also: stopwatch and countdown (the alarm rings on any page), torch, scoreboard, dice and coin, sound spectrum (nothing is recorded), synth, Morse code, Snake and Sky Runner.
@@ -125,6 +143,7 @@ keybox backup -o ~/Desktop/keybox.json             # plain text, contains your s
 keybox restore ~/Desktop/keybox.json
 keybox pair-reset                                  # forgets paired computers
 keybox snap -o screen.png                          # picture of the screen
+keybox ssh on                                      # ssh and git use the key in the badge; off undoes it
 keybox agents on                                   # lets the badge answer Claude Code; off undoes it
 keybox hub-status                                  # what is connected, allowed and turned on
 ```
@@ -139,6 +158,7 @@ A backup restores into the same places. Files made with version 1.0 also work; t
 
 - Passwords, 2FA secrets, HTTP keys and the Wi-Fi password are stored encrypted (AES-256-GCM), each tied to its place.
 - The key for that encryption is on the same flash chip, because the chip's own flash encryption is not switched on. Somebody who holds the badge can press its buttons, and with the right tools can read the whole flash. **Treat the badge like a house key.** Keep a backup, and do not make it your only second factor.
+- The SSH key is stored in the same way. Nothing on the Mac can use it without a press on the badge, but read what the badge shows: the server name comes from the Mac.
 - The hub and the badge talk over Wi-Fi with AES-256-GCM, using the key from `keybox link-mac`. See [link-protocol.md](link-protocol.md).
 - The hub reads the session files of Claude Code and Codex on your Mac. It sends the badge a name, a time, your last request and the last words. With a city set, it asks Open-Meteo for the weather.
 - The web page uses plain HTTP inside your network, behind a PIN that changes on every start. Use it on networks you trust.
@@ -196,6 +216,8 @@ After adding Chinese text or an icon, run `python tools/gen_fonts.py`. It puts e
 ```bash
 python3 tools/sim/run.py                          # every page, both languages: missing glyphs, overlaps, text off the screen
 python3 tools/sim/run.py tools/sim/flows.txt      # button sequences
+python3 tools/sim/run.py tools/sim/senses.txt     # SSH key, alarm, guard dog, sonar, vitals
+python3 tools/sim/run.py tools/sim/market.txt     # holdings and markets
 python3 tools/sim/run.py tools/sim/stress.txt     # long names, empty lists, error messages
 python3 tests/run_hid_sim.py                      # typing engine
 .venv/bin/python tools/mac/test_hub.py            # the hub, with a pretend badge

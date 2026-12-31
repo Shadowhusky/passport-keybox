@@ -4,6 +4,11 @@
 
 uint8_t fx_bits[FX_H][FX_W / 4];
 
+enum { RIBBONS = 4, WAVE_W = 240 };
+typedef struct { int16_t y[RIBBONS]; uint8_t thick[RIBBONS], from, to; } WaveColumn;      // 1/16 pixel up and down from the thread
+_Static_assert(sizeof(WaveColumn) * WAVE_W <= sizeof(fx_bits), "the wave borrows the canvas");
+static struct { bool shown; int cy, reach; } s_wave;
+
 static const uint8_t BAYER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 static const int16_t QUARTER[65] = {
     0, 101, 201, 301, 401, 501, 601, 700, 799, 897, 995, 1092, 1189, 1285, 1380, 1474, 1567, 1660, 1751, 1842, 1931, 2019,
@@ -35,7 +40,7 @@ static int clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v)
 
 // ---------- pixels ----------
 
-void fx_clear(void) { memset(fx_bits, 0, sizeof(fx_bits)); }
+void fx_clear(void) { memset(fx_bits, 0, sizeof(fx_bits)); s_wave.shown = false; }
 
 static inline void put(int x, int y, int c) {
     uint8_t *b = &fx_bits[y][x >> 2];
@@ -43,7 +48,7 @@ static inline void put(int x, int y, int c) {
     *b = (uint8_t)((*b & ~(3 << s)) | (c << s));
 }
 
-void fx_dot(int x, int y, int c) { if ((unsigned)x < FX_W && (unsigned)y < FX_H) put(x, y, c); }
+void fx_dot(int x, int y, int c) { if ((unsigned)x < FX_W && (unsigned)y < FX_H && !s_wave.shown) put(x, y, c); }
 
 void fx_box(int x, int y, int w, int h, int c) {
     for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) fx_dot(i, j, c);
@@ -125,83 +130,114 @@ void fx_dog(int id, uint32_t ms, int bottom, int value) {
     else if (id == SP_IDLE) for (int i = 0, n = (int)(ms / 900u % 5u); i < 3 && i < n; i++) letter_z(96 + i * 6 + i * i, bottom - 63 - i * 6, 4 + i);
 }
 
-void fx_sphere(int cx, int cy, int r, uint32_t ms, const int band[10]) {
-    static const uint8_t RIM[17] = { 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 7, 9, 12, 14 };
-    static const uint8_t RIDGE[10] = { 15, 13, 9, 7, 5, 4, 3, 2, 1, 1 };
-    int loud = 0, t = (int)(ms % 3600000u), rr = r * r;
-    for (int i = 0; i < 10; i++) loud += band[i];
-    loud /= 10;
-    for (int x = -r; x <= r; x++) {
-        int h = root(rr - x * x);
-        if (!h) h = 1;
-        int at = (x + r) * 9 * 16 / (2 * r + 1), i = at >> 4;                          // the voice, low notes on the left
-        int voice = (band[i] * (16 - (at & 15)) + band[i + 1] * (at & 15)) >> 4;
-        int a = x * 2600 / r;
-        int w1 = fx_sin(a + t * 2), w2 = fx_sin(a * 3 / 4 - t * 3 / 2 + 1500), w3 = fx_sin(a * 2 + t * 5);
-        int lift = (voice * w3) >> 12;                                                 // -100..100
-        int y1 = h * (-32 * 4096 + (18 + loud / 3) * w1 / 1) / (100 * 4096) - h * lift / 260;
-        int y2 = h * (34 * 4096 + (16 + loud / 3) * w2 / 1) / (100 * 4096) + h * lift / 260;
-        int up = h + h * ((6 + loud / 6) * w1 / 4096 + lift / 6) / 100;
-        int down = h + h * ((6 + loud / 6) * w2 / 4096 - lift / 6) / 100;
-        int kup = (h << 8) / (up > 0 ? up : 1), kdown = (h << 8) / (down > 0 ? down : 1);
-        for (int y = -up; y <= down; y++) {
-            int n = (y * (y < 0 ? kup : kdown)) >> 8;
-            int level = RIM[clamp((x * x + n * n) * 16 / rr, 0, 16)];
-            int d1 = y - y1, d2 = y2 - y;
-            if (d1 < 0) d1 = -d1 * 2;
-            if (d2 < 0) d2 = -d2 * 2;
-            if (d1 < 10) level += RIDGE[d1];
-            if (d2 < 10) level += RIDGE[d2];
-            fx_shade(cx + x, cy + y, level, FX_WHITE);
-        }
-    }
-}
+// ---------- a voice ----------
 
-static struct { uint8_t past[FX_RIDGES][FX_BANDS], most[FX_BANDS]; uint32_t pushed; } s_ridge;
+static struct { uint16_t level[FX_BANDS]; int wide, calm; int32_t turn[RIBBONS]; uint32_t ms; } s_silk;     // level: 1/256 of a percent; wide, calm: 0..256; turn: 4096 * 4096 to a full one
 
-void fx_ridges_start(void) { memset(&s_ridge, 0, sizeof(s_ridge)); }
+void fx_wave_start(void) { memset(&s_silk, 0, sizeof(s_silk)); s_silk.wide = 256; }
 
-// Neighbours melt together, so that a line reads as a hill and not as a comb. Both ends lie flat.
-static void soften(uint8_t out[FX_BANDS], const uint8_t in[FX_BANDS]) {
+static void soften(uint16_t v[FX_BANDS]) {               // neighbours melt together
+    uint16_t in[FX_BANDS];
+    memcpy(in, v, sizeof(in));
     for (int i = 0; i < FX_BANDS; i++) {
-        int l = i ? in[i - 1] : 0, r = i + 1 < FX_BANDS ? in[i + 1] : 0;
-        out[i] = (uint8_t)((l + 2 * in[i] + r) / 4);
+        #define NEAR(k) in[clamp(i + (k), 0, FX_BANDS - 1)]
+        v[i] = (uint16_t)((NEAR(-2) + 4 * NEAR(-1) + 6 * in[i] + 4 * NEAR(1) + NEAR(2)) >> 4);
+        #undef NEAR
     }
 }
 
-static int ridge_at(const uint8_t *v, int at) {          // at: 0..1024 from end to end
-    int p = at * (FX_BANDS + 1) - 512, i = p >> 10, f = (p & 1023) * 4;
-    int a = i > 0 && i <= FX_BANDS ? v[i - 1] : 0, b = i >= 0 && i < FX_BANDS ? v[i] : 0;
-    return a + (((b - a) * (4096 - fx_cos(f / 2))) >> 13);
+static int silk_at(const uint16_t *v, int at) {          // at: 0..4096 from the lowest to the highest sound; a spline, so that no band shows as a step
+    int p = clamp(at, 0, 4095) * (FX_BANDS - 1) + 2048, i = p >> 12, f = p & 4095;
+    int before = (4096 - f) * (4096 - f) >> 13, after = f * f >> 13;
+    return (before * v[i ? i - 1 : 0] + (4096 - before - after) * v[i] + after * v[i + 1 < FX_BANDS ? i + 1 : i]) >> 12;
 }
 
-void fx_ridges(int base, int rows, int high, uint32_t ms, const uint8_t level[FX_BANDS]) {
-    enum { STEP_MS = 100 };
-    uint8_t now[FX_BANDS];
-    soften(now, level);
-    for (int i = 0; i < FX_BANDS; i++) if (now[i] > s_ridge.most[i]) s_ridge.most[i] = now[i];
-    if (ms - s_ridge.pushed > 2000u) s_ridge.pushed = ms;
-    while (ms - s_ridge.pushed >= STEP_MS) {
-        memmove(s_ridge.past[1], s_ridge.past[0], sizeof(s_ridge.past) - sizeof(s_ridge.past[0]));
-        soften(s_ridge.past[0], s_ridge.most);
-        memcpy(s_ridge.most, now, sizeof(s_ridge.most));
-        s_ridge.pushed += STEP_MS;
+static int near_to(int from, int to, int ms, int pace) {     // the same way in the same time, however often it is drawn
+    int d = (to - from) * (ms < pace ? ms : pace) / pace;
+    return from + (d ? d : (to > from) - (to < from));
+}
+
+void fx_wave(int cy, int high, uint32_t ms, const uint8_t level[FX_BANDS], int mood) {
+    static const struct { int16_t turns, speed, start, part; } R[RIBBONS] = {      // turns: 4096 = one from end to end; part: which sounds
+        { 4300, 256, 0, 0 }, { 5900, -320, 850, 740 }, { 7700, 410, 1690, 330 }, { 10200, -500, 2600, 1430 } };
+    WaveColumn *col = (WaveColumn *)(void *)fx_bits;
+    uint16_t now[FX_BANDS];
+    int gone = (int)(ms - s_silk.ms), loud = 0;
+    s_silk.ms = ms;
+    if (gone < 0 || gone > 200) gone = 40;
+    for (int i = 0; i < FX_BANDS; i++) {
+        int to = mood == FX_HEARS ? level[i] * 256 : mood == FX_THINKS ? 9200 : 0;
+        s_silk.level[i] = (uint16_t)near_to(s_silk.level[i], to, gone, to > s_silk.level[i] ? 62 : 170);
+        loud += s_silk.level[i] / FX_BANDS;
     }
-    int slid = (int)(ms - s_ridge.pushed) * 256 / STEP_MS;
-    for (int r = rows - 1; r >= 0; r--) {
-        const uint8_t *v = r ? s_ridge.past[r - 1] : now;
-        int deep = r ? (r - 1) * 256 + slid : 0, end = rows * 256;                    // 256 to a row
-        int y0 = base - (deep * 7 - deep * deep / (rows * 170)) / 256;
-        int half = 53 - deep * 19 / end, tall = high - high * deep * 3 / (end * 4), last = 0;
-        int c = deep * 5 < end * 2 ? FX_WHITE : FX_GREY;
-        for (int x = -half; x <= half; x++) {
-            int h = ridge_at(v, (x + half) * 512 / half), y = y0 - h * tall / 100;
-            for (int k = y + 1; k <= y0; k++) fx_dot(60 + x, k, FX_NONE);
-            int from = y, to = y;
-            if (x > -half) { if (last < y) from = last + 1; else if (last > y) to = last - 1; }
-            for (int k = from; k <= to; k++) fx_dot(60 + x, k, !r && (y0 - k) * 100 > 48 * tall ? FX_RED : c);
-            last = y;
+    s_silk.wide = near_to(s_silk.wide, mood == FX_THINKS ? 150 : 256, gone, 240);
+    s_silk.calm = near_to(s_silk.calm, mood == FX_THINKS ? 256 : 0, gone, 240);
+    memcpy(now, s_silk.level, sizeof(now));
+    for (int i = 0; i < 4; i++) soften(now);
+    if (high > 96) high = 96;
+    int rest = 24 + high / 4, last[RIBBONS] = { 0 };
+    for (int r = 0; r < RIBBONS; r++) {
+        int pace = R[r].speed + s_silk.calm * (300 - R[r].speed) / 256;
+        s_silk.turn[r] = (s_silk.turn[r] + gone * (22 + loud / 480) * pace) & 0xFFFFFF;
+    }
+    s_wave.shown = true;
+    s_wave.cy = cy;
+    s_wave.reach = 0;
+    for (int x = 0; x < WAVE_W; x++) {
+        int u = (2 * x + 1 - WAVE_W) * 4096 / WAVE_W * 256 / s_silk.wide, uu = u > -4096 && u < 4096 ? u * u >> 12 : 4096;
+        int e = 4096 - uu, tight = (e + (e * e >> 12)) / 2, from = 0, to = 0;         // both ends run out into the thread
+        for (int r = 0; r < RIBBONS; r++) {
+            int heard = silk_at(now, uu * 3 / 4 + R[r].part) * (high - 3) / 1600;      // 1/16 pixel
+            int even = s_silk.calm * (r * 4096 / RIBBONS - R[r].start) / 256;          // a braid has its ribbons at even distances
+            int wind = R[r].turns + s_silk.calm * (5200 - R[r].turns) / 256;
+            int y = (((heard + rest) * tight >> 12) * fx_sin((u * wind >> 13) + R[r].start + even + (s_silk.turn[r] >> 12))) >> 12;
+            int lean = x ? y - last[r] : 0;
+            if (lean < 0) lean = -lean;
+            int thick = (lean > 16 ? lean + 6 : 16 + lean * 3 / 8) * (r ? 10 : 13) / 16;         // as wide on a slope as on the flat
+            col[x].y[r] = (int16_t)y;
+            col[x].thick[r] = (uint8_t)(thick > 250 ? 250 : thick);
+            last[r] = y;
+            int far = (thick + 24) >> 4;
+            if (-(y >> 4) + far > from) from = -(y >> 4) + far;
+            if ((y >> 4) + far > to) to = (y >> 4) + far;
         }
+        col[x].from = (uint8_t)(from > high ? high : from);
+        col[x].to = (uint8_t)(to > high ? high : to);
+        if (from > s_wave.reach) s_wave.reach = from;
+        if (to > s_wave.reach) s_wave.reach = to;
+    }
+    if (s_wave.reach > high) s_wave.reach = high;
+}
+
+bool fx_wave_rows(int *y0, int *y1) {
+    *y0 = s_wave.cy - s_wave.reach;
+    *y1 = s_wave.cy + s_wave.reach + 1;
+    return s_wave.shown;
+}
+
+static void wave_row(int y, int x1, int x2, uint16_t *row) {
+    static const uint8_t LINE[RIBBONS] = { 255, 235, 150, 95 }, SILK[RIBBONS] = { 205, 120, 80, 55 };       // the first one is red
+    const WaveColumn *col = (const WaveColumn *)(const void *)fx_bits;
+    int d = y - s_wave.cy, off = d < 0 ? -d : d;
+    if (off > s_wave.reach) return;
+    for (int x = x1; x <= x2; x++) {
+        const WaveColumn *c = &col[x];
+        if (row[x] || off > (d < 0 ? c->from : c->to)) continue;
+        int red = 0, white = 0;
+        for (int r = 0; r < RIBBONS; r++) {
+            int at = c->y[r], miss = d * 16 - at, light = 0;
+            if (miss < 0) miss = -miss;
+            if (miss < c->thick[r] + 8) { light = c->thick[r] + 8 - miss; light = LINE[r] * (light > 16 ? 16 : light) >> 4; }
+            if ((at < 0) == (d < 0)) {
+                int tall = at < 0 ? -at : at, k = tall > off * 16 ? off * 4096 / tall : 0;          // the silk is brighter near its edge
+                k = SILK[r] * (k * k >> 8) >> 8;
+                if (k > light) light = k;
+            }
+            if (r) white += light; else red = light;
+        }
+        if (!(red | white)) continue;
+        int grain = BAYER[y & 3][x & 3], R = white + (red * 240 >> 8) + (grain >> 1), G = white + (red * 40 >> 8) + (grain >> 2), B = white + (red * 20 >> 8) + (grain >> 1);
+        row[x] = (uint16_t)((R > 255 ? 31 : R >> 3) << 11 | (G > 255 ? 63 : G >> 2) << 5 | (B > 255 ? 31 : B >> 3));
     }
 }
 
@@ -370,7 +406,8 @@ void fx_compose(int x1, int y1, int x2, int y2, uint8_t *px, size_t stride, int 
     const uint16_t ink[4] = { 0, rgb(C_TEXT), rgb(C_HOT), rgb(C_MUTED) };
     for (int y = y1; y <= y2; y++, px += stride) {
         uint16_t *row = (uint16_t *)(void *)px - x1;
-        if (y >= y0 && y < y_end) {
+        if (y >= y0 && y < y_end && s_wave.shown) wave_row(y, x1, x2, row);
+        else if (y >= y0 && y < y_end) {
             const uint8_t *bits = fx_bits[y >> 1];
             bool cut = hole->w && y >= hole->y && y < hole->y + hole->h;
             for (int b = x1 >> 3; b <= x2 >> 3; b++) {

@@ -30,10 +30,11 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 
 | Message | Meaning |
 |---|---|
-| `{"t":"hello","mac":"name","epoch":s,"tz":minutes,"type":true,"ai":true}` | `type`: this Mac lets the hub type (Accessibility); `ai`: the voice assistant has a key |
+| `{"t":"hello","mac":"name","epoch":s,"tz":minutes,"type":true,"ai":true,"v":2}` | `type`: this Mac lets the hub type (Accessibility); `ai`: the voice assistant has a key; `v` ≥ 2: it knows `peek`, `act` and a `reply` with `s` |
 | `{"t":"agents","work":n,"list":[{"id","app","name","st","at"}]}` | up to 8, on every change and after `hello` |
 | `{"t":"event","id","name","st","secs","text"}` | one agent just changed; the badge decides whether to interrupt |
 | `{"t":"agent","id","name","st","at","ask","text"}` | answer to `get`; `ask` = the last request (≤ 160 bytes), `text` = the last message (≤ 640 bytes) |
+| `{"t":"agent",…,"app","dir","can":"rwx","do","on","i"}` | more about it, left out when a long command needs the room. `dir` = its folder; `can`: `r` read its words out, `w` show its window, `x` stop it. While it works: `do` = kind of step, `on` = with what (≤ 60 bytes), `i` = steps so far. Sent again on every change for 5 minutes after a `get` |
 | `{"t":"agent",…,"n","k":"say|pick|may","o":["label"],"long":true}` | the same, for a session that the badge can answer. `n` = number of the question, new after every answer. `say`: only words; `pick`: `text` is the question, `o` its 2 to 4 options (≤ 56 bytes each); `may`: `text` is all that would run (≤ 600 bytes, never shortened), `ask` what for. `long`: it wants a yes or no, but is too long or has hidden characters. Sent again without being asked when the open question of this session changes |
 | `{"t":"said","ok":true,"how":"check","text"}`, then `"sent"` or `"later"` | a spoken answer, to be read before it is sent; it reached the session, or waits until that Codex session is opened |
 | `{"t":"today","cal":"ok|off|denied","events":[{"at","end","name","where"}],"wx":{"temp","high","low","code","rain"}}` | up to 4 events from now to the end of tomorrow; `wx` missing without a city; `rain` = epoch when rain starts within 12 h, or 0 |
@@ -47,13 +48,17 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 | `{"t":"said","ok":true,"how":"go","page","p"}` | nothing to read: open this page now |
 | `{"t":"ask","n","a":"names","k":"totp|vault|macro|http|wake"}` | the names of saved entries, never their contents |
 | `{"t":"ask","n","a":"press","k":"http|wake|macro","i"}`, `{…,"k":"keys","spec"}` | press a saved button or a key combination |
-| `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts","say"}` | start a countdown; change settings |
-| `{"t":"did","a":"vol_up","ok":true}` | answer to `do`; with `"a":"reply"`, to a `reply` that chose something |
+| `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"alarm","i":minute of the day + repeat * 2048 + on * 8192}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts","say"}` | start a countdown; set the alarm, repeat is 0 once, 1 daily, 2 Monday to Friday; change settings |
+| `{"t":"key","n"}` | asks for the public SSH key; sent after `hello` |
+| `{"t":"sign","n","d":"base64","host","by"}`, `{"t":"sign","n","off":true}` | sign these bytes (≤ 840) once the owner has pressed OK; it is no longer needed. The badge reads the user name from the bytes and signs nothing but SSH logins and SSHSIG messages. `host` and `by` (≤ 27 bytes) come from the Mac |
+| `{"t":"did","a":"vol_up","ok":true}` | answer to `do`; with `"a":"reply"`, to a `reply` that chose something or brought its own words; with `"a":"act"`, to an `act` |
 | `{"t":"speed","st":"run","down","up"}` | a speed test is running, 2 to 3 times a second; Mbit/s of the Mac's connection |
 | `{"t":"speed","st":"done|fail","down","up","ms","mb"}` | the result; `ms` = idle delay, `mb` = roughly how much data it used |
 | `{"t":"clip","ok":true,"text"}` | the copied text, at most 330 bytes |
 | `{"t":"clip","ok":false,"err":"empty|long|hidden|failed"}` | `hidden`: a password manager marked it as secret |
 | `{"t":"stats","cpu","mem","disk","top":[{"name","cpu"}]}` | percent of the whole Mac, free GB, the 3 busiest apps |
+| `{"t":"mkt","tab","st","has","at","sum","g","c","n","i","r":[{"k","n","s","p","c","l","z"}]}` | prices. `tab` 0 the holdings, 1 the watchlist; `st` empty, or `net`, `key`, `refused`, `off`; `has`: there are prices, with `net` those of `at`. Total, gain and percent of the holdings. `n` rows in all, these start at `i`: key, name, shares or `late`, price, percent, 20 points 0..100 in base64, closed |
+| `{"t":"mkt1","tab","k","n","p","c","g","f":[3],"l","m","from","to","z"}` | one of them: three facts as text, 96 points, `m` where the price paid or yesterday's close lies among them (-1 = outside) |
 
 `id`: 8 characters. `app`: `claude` or `codex`. `name` ≤ 60 bytes, cut at a character. `at`, epoch seconds: when the state began; for `limit`, when the quota is back.
 
@@ -65,15 +70,20 @@ Order in `list`: ask, work, limit, done, idle; newest first.
 | Message | Meaning |
 |---|---|
 | `{"t":"hello","fw":"2.0.0","lang":"zh"}` | |
-| `{"t":"get","id"}` | details of one agent; also marks it as seen |
+| `{"t":"get","id","peek":true}` | details of one agent; also marks it as seen, except with `peek`. An empty `id`: nobody looks at one any more |
+| `{"t":"act","id","a":"read|show|stop"}` | read its last words out, show its window on the Mac, stop a job that the assistant started |
 | `{"t":"rec","on":true,"to":"type|note|ask|reply","n","say":true}` | audio follows; `say`: read the answer out; `reply` is for the question `n`; `ask` is for the assistant, and the same as `type` without a key |
 | `{"t":"rec","on":false}` | done speaking: transcribe |
 | `{"t":"rec","on":false,"drop":true}` | forget it; also stops the assistant and the command it runs |
 | `{"t":"hush"}` | stop reading the answer out |
 | `{"t":"heard","n","dry","lost"}` | samples of the answer played so far, with the lost ones: at once after `voice` on, every 0.1 s, and at the end. `dry` = times nothing was left to play, `lost` = samples that did not arrive or did not fit |
 | `{"t":"may","n","ok","shown"}` | answer to `may`; `shown` is false when the command did not fit the screen |
-| `{"t":"reply","n","i"}` | answer to the question `n` of a session: option `i`, or 1 = allow once and 0 = refuse. Without `i`: send what was just said. The hub takes a yes only for a command that it has shown in full |
+| `{"t":"reply","n","i"}`, `{"t":"reply","n","s":"words"}` | answer to the question `n` of a session: option `i`, or 1 = allow once and 0 = refuse. `s`: send these words. Without both: send what was just said. The hub takes a yes only for a command that it has shown in full |
 | `{"t":"ans","n","ok","err","l":[[slot,"name"]]}` | answer to `ask`. The badge only does what `ask` says while somebody waits on the talk page |
 | `{"t":"hid","l":["K 2 4","K 0 0"]}` | Wi-Fi only: the same lines as `KBHID` on USB, up to 24, in order. The hub plays them through the helper like `KBHID` |
+| `{"t":"key","n","d":"base64"}` | the public SSH key, a point on P-256 (65 bytes), or empty without one; also unasked, with `n` 0, when it was made or deleted |
+| `{"t":"sig","n","s":"base64"}`, `{"t":"sig","n","err"}` | the signature, r and s with 32 bytes each; or why there is none |
+| `{"t":"guard","k":"on|off|move|noise"}` | the guard dog starts, stops, or noticed something |
 | `{"t":"tool","a"}` | `speed`, `stop` (the speed test), `clip`, `stats` |
+| `{"t":"mkt","tab","k","l"}` | wants prices, every 2 s while the page is open. `k`: tell all about this one too; `l` the language |
 | `{"t":"do","a"}` | `vol_up vol_down mute play_pause next prev lock mission` |

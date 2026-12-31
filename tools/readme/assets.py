@@ -114,7 +114,7 @@ def clip(lang, name):
 
 
 def gallery(lang):
-    names = ["menu", "pass", "ask", "status", "meter", "finder"]
+    names = ["menu", "pass", "ask", "status", "sonar", "finder"]
     im = Image.new("RGBA", (6 * 520 + 5 * 40, 680), (0, 0, 0, 0))
     for i, n in enumerate(names):
         im.alpha_composite(framed(frames(lang, n)[-1][0]), (i * 560, 0))
@@ -186,7 +186,7 @@ for l in ("en", "zh"):
     JOBS[f"banner.{l}"] = [(banner, l)]
     JOBS[f"more.{l}"] = [(gallery, l)]
     JOBS[f"wiring.{l}"] = [(wiring, l)]
-    for c in ("agents", "assistant", "today", "codes", "speed", "snake"):
+    for c in ("agents", "assistant", "today", "codes", "speed", "snake", "ssh", "guard", "sunrise"):
         JOBS[f"{c}.{l}"] = [(clip, l, c)]
 
 if __name__ == "__main__":

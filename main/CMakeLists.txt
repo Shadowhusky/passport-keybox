@@ -6,7 +6,14 @@ idf_component_register(
          "core/rec_fmt.c"
          "core/crypto_hash.c"
          "core/spectrum.c"
+         "core/ssh_ask.c"
+         "core/wake_time.c"
+         "core/batt_log.c"
+         "core/sense.c"
+         "core/sonar.c"
          "services/store.c"
+         "services/ssh_key.c"
+         "services/senses.c"
          "services/hid_engine.c"
          "services/kb_bt.c"
          "services/radio_mgr.c"
@@ -33,10 +40,14 @@ idf_component_register(
          "ui/live_radio.c"
          "ui/live_lab.c"
          "ui/live_tools.c"
+         "ui/live_ssh.c"
+         "ui/live_senses.c"
+         "ui/live_sonar.c"
+         "ui/live_market.c"
          "ui/assistant.c"
     INCLUDE_DIRS "." "core" "services" "ui"
     EMBED_TXTFILES "web/index.html"
-    REQUIRES bsp lvgl bt esp_event esp_netif esp_timer esp_wifi esp_http_client esp_http_server esp_hw_support nvs_flash mbedtls json driver esp_adc lwip spi_flash app_update esp_vfs_console esp_driver_usb_serial_jtag
+    REQUIRES bsp lvgl bt esp_event esp_netif esp_timer esp_wifi esp_http_client esp_http_server esp_hw_support nvs_flash mbedtls json driver esp_adc lwip spi_flash app_update esp_vfs_console esp_driver_usb_serial_jtag esp_driver_tsens
 )
 
 set_source_files_properties(ui/fx.c PROPERTIES COMPILE_OPTIONS -O2)   # draws every pixel of the moving pictures

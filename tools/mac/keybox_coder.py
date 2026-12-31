@@ -60,6 +60,10 @@ def start(env: dict[str, str], folder: Path, name: str, task: str, is_shared: bo
     return f"Started in {folder}{', id ' + found[1] if found else ''}. {where} The badge lists it and tells the owner when it is finished or has a question.", True
 
 
+def stop(env: dict[str, str], key: str) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f-]{36}", key)) and _run(env, None, "stop", key[:8])[1]
+
+
 def go_on(env: dict[str, str], key: str, folder: Path | None, words: str) -> tuple[str, bool]:
     """Continues a session in the background. One that is still running has to stop first, or Claude Code would continue a copy."""
     if not re.fullmatch(r"[0-9a-f-]{36}", key):

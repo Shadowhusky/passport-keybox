@@ -22,7 +22,7 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
 ## What it does
 
 <p align="center">
-  <img src="docs/images/agents.en.webp" alt="The husky types while agents work, then a red page shows a question" width="32%">
+  <img src="docs/images/agents.en.webp" alt="The husky types while agents work, the list of sessions, one session step by step, then a red page shows a question" width="32%">
   <img src="docs/images/assistant.en.webp" alt="A spoken request, the Mac's screen in miniature, and the answer" width="32%">
   <img src="docs/images/codes.en.webp" alt="A 2FA code, a countdown, and the code being typed" width="32%">
 </p>
@@ -30,6 +30,7 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
 - **Watches your agents.** Claude Code and Codex: who works, for how long, who waits for you.
 - **Answers them too.** Allow a command, pick an option, or hold OK and say it. No walk back to the desk.
 - **Does what you say.** Hold OK and talk. It works on your Mac by itself, and gives coding jobs to Claude Code. Only dangerous steps need your OK on the badge.
+- **Holds your SSH key.** `git push` waits until you press OK on the badge, whoever typed it: you or an agent.
 - **Types your codes.** 2FA and passwords go straight into any computer over Bluetooth. Import from Google Authenticator.
 
 <p align="center">
@@ -37,14 +38,23 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
   <img src="docs/images/speed.en.webp" alt="A running speed test" width="32%">
   <img src="docs/images/snake.en.webp" alt="Snake" width="32%">
 </p>
+<p align="center">
+  <img src="docs/images/ssh.en.webp" alt="git push asks for the SSH key in the badge, OK signs" width="32%">
+  <img src="docs/images/guard.en.webp" alt="The husky sleeps on guard, notices movement and barks" width="32%">
+  <img src="docs/images/sunrise.en.webp" alt="A sunrise in big pixels, then the alarm" width="32%">
+</p>
 
 - **Knows your day.** Next meeting, weather, and what time the rain starts.
 - **Has handy tools.** Speed test, Wi-Fi as a QR code, copied text to your phone, Mac status, timer.
+- **Guards your desk.** Leave it there: the husky notices movement through Wi-Fi, barks, and writes down when.
+- **Wakes you up.** A slow sunrise on the screen, then a tune.
+- **Measures the room.** Sonar, with nothing but its speaker and microphone.
+- **Shows your money.** Your Trading 212 holdings, live, and the markets you follow. Read only, one press hides the amounts, and it can be a page of the home screen.
 - **And yes, Snake.** Meetings can be long.
 
 There is more: a name pass with a QR code, media and slide remote, smart home buttons, a finder for lost Bluetooth things, a Wi-Fi channel meter.
 
-<img src="docs/images/more.en.png" alt="Menu, name pass, a command waiting for approval, Mac status, channel meter, device finder" width="100%">
+<img src="docs/images/more.en.png" alt="Menu, name pass, a command waiting for approval, Mac status, sonar, device finder" width="100%">
 
 Every screen here is the real interface, with made-up data. You can press its buttons [in the browser](https://shadowhusky.github.io/passport-keybox/).
 
@@ -79,7 +89,7 @@ The original firmware stays. Switch to it in the badge's settings, come back wit
 ## Good to know
 
 - **Treat it like a house key.** Your secrets are encrypted, but the key sits on the same chip. Someone who has the badge can use it. Don't make it your only second factor.
-- **What leaves your Mac:** with the assistant on, your words, command results and screenshots it needs go to Anthropic. Recordings and the badge's codes and passwords never do.
+- **What leaves your Mac:** with the assistant on, your words, command results and screenshots it needs go to Anthropic. Recordings and the badge's codes and passwords never do. The markets page asks Yahoo Finance about the markets you follow, never about what you hold.
 - **It can't copy door cards.** The hardware has no reader for that.
 - **Other editions of the AI Passport** store their data differently, so the installer leaves them alone.
 - **No Windows or Linux hub.** Codes, passwords, shortcuts and the remote still work there over Bluetooth.

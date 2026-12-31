@@ -10,6 +10,9 @@
 #include "audio_kit.h"
 #include "net_tools.h"
 #include "mac_link.h"
+#include "senses.h"
+#include "ssh_key.h"
+#include "wake_time.h"
 #include "serial_proto.h"
 
 #include "bsp_display.h"
@@ -128,23 +131,22 @@ static bool s_web_tried;       // one start per connection
 static bool s_web_off;         // switched off by hand
 
 static void start_web_when_connected(uint32_t now) {
-    if (s_hotspot != KB_HOTSPOT_OFF) return;
+    if (s_hotspot != KB_HOTSPOT_OFF || ui_is_dark() || g_ui.page == PG_WAKE) return;
     if (!radio_wifi_connected()) { s_web_tried = false; return; }
     if (s_web_tried || s_web_off) return;
     s_web_tried = true;
+    if (net_web_running()) return;          // the network only went away for a moment
     char ip[24], msg[64];
     radio_wifi_ip(ip, sizeof(ip));
-    if (!net_web_running()) {
-        uint32_t pin = 100000u + (uint32_t)(esp_random() % 900000u);
-        esp_err_t e = net_web_start(pin);
-        if (e != ESP_OK) {
-            ESP_LOGW(ATAG, "net_web_start failed: %s", esp_err_to_name(e));
-            ui_toast(T("Wi-Fi is on, but the web page did not start", "Wi-Fi 已连接，但网页没有启动"), true, now);
-            return;
-        }
-        s_web_pin_u32 = pin;
-        audio_kit_beep(880, 80);
+    uint32_t pin = 100000u + (uint32_t)(esp_random() % 900000u);
+    esp_err_t e = net_web_start(pin);
+    if (e != ESP_OK) {
+        ESP_LOGW(ATAG, "net_web_start failed: %s", esp_err_to_name(e));
+        ui_toast(T("Wi-Fi is on, but the web page did not start", "Wi-Fi 已连接，但网页没有启动"), true, now);
+        return;
     }
+    s_web_pin_u32 = pin;
+    audio_kit_beep(880, 80);
     snprintf(msg, sizeof(msg), T("Wi-Fi connected, %s", "Wi-Fi 已连接，%s"), ip);
     ui_toast(msg, false, now);
     (void)net_tools_sync_now(true);
@@ -176,14 +178,27 @@ static void switch_boot_to_stock_factory(void) {
     esp_restart();
 }
 
-static void enter_terminal_deep_sleep(void) {
-    uint32_t now = ms_now();
-    ui_toast(T("Good night. Any button wakes me", "晚安，按任意键唤醒"), false, now);
-    for (int i = 0; i < 12; i++) {
+static void say_good_night(void) {
+    char at[8], msg[80];
+    alarm_time_text(at);
+    snprintf(msg, sizeof(msg), alarm_due_s() ? T("Good night. The alarm is at %s", "晚安，闹钟 %s 响") : T("Good night. Any button wakes me", "晚安，按任意键唤醒"), at);
+    ui_toast(msg, false, ms_now());
+    for (uint32_t from = ms_now(); ms_now() - from < 1500u;) {
         ui_tick(ms_now());
-        bsp_display_backlight(60);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
+}
+
+static void enter_terminal_deep_sleep(void) {
+    uint32_t nap = 0;
+    if (alarm_due_s()) {
+        nap = wake_nap(alarm_light_s());
+        if (!nap) {
+            ui_toast(T("The alarm is due soon, so I stay awake", "闹钟快响了，我先不睡"), false, ms_now());
+            return;
+        }
+    }
+    if (!ui_is_dark()) say_good_night();
 
     drain_audio_activity();
     stop_web_if_running();
@@ -197,11 +212,7 @@ static void enter_terminal_deep_sleep(void) {
     }
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
-    esp_err_t tw = esp_sleep_enable_timer_wakeup(10ULL * 60ULL * 1000000ULL);
-    if (tw != ESP_OK) {
-        ESP_LOGE(ATAG, "RTC timer wake setup failed: %s", esp_err_to_name(tw));
-        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
-    }
+    if (nap) ESP_ERROR_CHECK_WITHOUT_ABORT(esp_sleep_enable_timer_wakeup((uint64_t)nap * 1000000ULL));
 
     int level = 0;
     esp_err_t berr = bsp_button_prepare_deep_sleep(&level);
@@ -254,6 +265,20 @@ static void close_hotspot(void) {
     s_hotspot = KB_HOTSPOT_OFF;
     stop_web_if_running();
     if (g_ui.page == PG_PHONE_SETUP) ui_go_back();
+}
+
+static bool has_wifi(void) {
+    char ssid[34];
+    store_wifi_ssid(ssid, sizeof(ssid));
+    return ssid[0];
+}
+
+// Without Wi-Fi the guard only listens, and a running timer would not survive the restart.
+static void start_guard(bool silent) {
+    if (!has_wifi() || lab_timer_runs()) return;
+    drain_audio_activity();
+    radio_all_off();
+    senses_guard_restart(silent);
 }
 
 static void service_one_request(int id) {
@@ -320,11 +345,34 @@ static void service_one_request(int id) {
         case KB_REQ_DEEP_SLEEP:
             enter_terminal_deep_sleep();
             break;
+        case KB_REQ_GUARD:
+        case KB_REQ_GUARD_SILENT:
+            start_guard(id == KB_REQ_GUARD_SILENT);
+            break;
         case KB_REQ_AP_WIZARD:
             enter_ap_setup_mode();
             break;
         default:
             break;
+    }
+}
+
+// The alarm's timer ended the deep sleep. Its clock drifts by minutes in a night, so a time server is asked before going on.
+static struct { bool night, checked; } s_alarm_wake;
+static bool s_back_to_bt;            // Wi-Fi is only needed for the alarm or the guard
+
+static void alarm_wake_tick(uint32_t now) {
+    if (s_alarm_wake.night && !ui_is_dark()) s_alarm_wake.night = false;
+    if (s_alarm_wake.night && !s_alarm_wake.checked) {
+        static bool asked;
+        if (!asked && radio_wifi_connected()) asked = net_tools_sync_now(true) == 1;
+        if (!net_tools_clock_syncs() && now < 45000u) return;
+        s_alarm_wake.checked = true;
+        if (!alarm_due_s() || wake_nap(alarm_light_s())) enter_terminal_deep_sleep();
+    }
+    if (!s_alarm_wake.night && s_back_to_bt && g_ui.page != PG_WAKE && g_ui.page != PG_GUARD) {
+        s_back_to_bt = false;
+        app_keybox_post_request(KB_REQ_TO_BLE);
     }
 }
 
@@ -385,6 +433,7 @@ static void app_main_loop_forever(void) {
         }
         radio_wifi_tick(now);
         start_web_when_connected(now);
+        alarm_wake_tick(now);
         hid_engine_tick(now);
 
         if ((uint32_t)(now - last_ui_ms) >= 15u) {
@@ -404,7 +453,8 @@ void app_main(void) {
     // 2) Light the ST7789 LCD as early as possible — undo "not lighting up" right on boot!
     esp_err_t derr = bsp_display_init();
     ESP_LOGI(ATAG, "Display init status: %d (%s)", (int)derr, esp_err_to_name(derr));
-    bsp_display_backlight(88);
+    s_alarm_wake.night = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && alarm_due_s();
+    bsp_display_backlight(s_alarm_wake.night ? 0 : 88);
     lv_display_t *disp = bsp_lvgl_init();
     ESP_LOGI(ATAG, "bsp_lvgl_init handle=%p", (void *)disp);
 
@@ -412,7 +462,8 @@ void app_main(void) {
     bsp_lvgl_set_overlay(ui_compose);
     ui_init_shell();
     ui_boot_screen();
-    bsp_display_backlight((uint8_t)store_brightness()); // default 88% bright, never dark-sleep default
+    if (s_alarm_wake.night) ui_start_dark();
+    else bsp_display_backlight((uint8_t)store_brightness()); // default 88% bright, never dark-sleep default
 
     // 3) Shared I2C bus + battery gauge (do NOT create a second I2C bus — BSP owns single handle).
     bsp_i2c_init();
@@ -430,9 +481,9 @@ void app_main(void) {
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)esp_get_free_heap_size());
 
-    char ssid[34];
-    store_wifi_ssid(ssid, sizeof(ssid));
-    bool wifi = store_last_radio() == KB_RADIO_WIFI && ssid[0];
+    int guard = senses_guard_boot();
+    s_back_to_bt = (s_alarm_wake.night || guard) && has_wifi() && store_last_radio() != KB_RADIO_WIFI;
+    bool wifi = (s_back_to_bt || store_last_radio() == KB_RADIO_WIFI) && has_wifi();
     esp_err_t bt_e = wifi ? radio_wifi_start_sta(true) : radio_to_bt();
     ESP_LOGI(ATAG, "Radio start launched result=%s internal_free=%u largest_internal=%u free_heap=%u",
              esp_err_to_name(bt_e),
@@ -448,7 +499,10 @@ void app_main(void) {
     link_init();
     ESP_LOGI(ATAG, "Stage D: serial_proto initialized -> entering idle-free main loop");
 
+    (void)ssh_key_point(NULL);
+
     ui_boot_done();
     ui_go_home();
+    if (guard) ui_open_from_item(PG_GUARD, guard);
     app_main_loop_forever();
 }

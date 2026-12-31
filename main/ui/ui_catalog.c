@@ -32,6 +32,7 @@ enum {
     CODE_LANGUAGE,
     CODE_ALERTS,
     CODE_SAY,
+    CODE_HOME_PAGE,          // FACE_
     CODE_EVENT,              // index into today's events
     CODE_WEATHER,
 };
@@ -275,9 +276,65 @@ static void wifi_share_row(List *l) {
     open_row(l, IC_QR, T("Share Wi-Fi", "分享 Wi-Fi"), ssid[0] ? PG_WIFI_SHARE : PG_INFO_CARD, ssid[0] ? 0 : DOC_WIFI_SETUP);
 }
 
+static int s_home = -1;                               // as store_home() keeps it
+
+static int home_packed(void) {
+    if (s_home < 0) s_home = store_home();
+    return s_home > 0 ? s_home : 0x321;
+}
+
+int home_face(int row) {
+    int id = row >= 0 && row < FACE_KINDS ? home_packed() >> (4 * row) & 15 : 0;
+    return id > 0 && id <= FACE_KINDS ? id - 1 : FACE_NONE;
+}
+
+int home_faces(void) {
+    int n = 0;
+    while (home_face(n) != FACE_NONE) n++;
+    return n;
+}
+
+static void home_toggle(int face, uint32_t now) {
+    int packed = 0, n = 0, before = home_faces();
+    for (int i = 0; i < before; i++) if (home_face(i) != face) packed |= (home_face(i) + 1) << (4 * n++);
+    if (n == before) packed |= (face + 1) << (4 * n++);
+    if (!n) { ui_toast(T("One page has to stay", "至少要留一页"), true, now); return; }
+    s_home = packed;
+    store_set_home(packed);
+    for (int i = 0; i < g_ui.back_top; i++) if (g_ui.back[i] == PG_HOME && g_ui.back_sel[i] >= before) g_ui.back_sel[i] += n - before;   // the same row of the menu
+}
+
+static void fill_home_pages(List *l) {
+    static const struct { const char *icon; Tr name; } FACE[FACE_KINDS] = {
+        { IC_LAPTOP, { "Agents", "Agent" } }, { IC_CLOCK, { "Today", "今天" } }, { IC_QR, { "Name card", "名片" } },
+        { IC_COIN, { "Investments", "我的持仓" } }, { IC_CHART, { "Markets", "行情" } }, { IC_CHIP, { "Mac status", "Mac 状态" } },
+    };
+    for (int f = 0; f < FACE_KINDS; f++) {
+        char v[24];
+        strcpy(v, T("Off", "关"));
+        for (int i = 0; i < FACE_KINDS; i++) if (home_face(i) == f) snprintf(v, sizeof(v), T("Page %d", "第 %d 页"), i + 1);
+        action_row(l, FACE[f].icon, tr(FACE[f].name), v, CODE_HOME_PAGE, f);
+    }
+}
+
+static void fill_home_face(List *l, int face) {
+    switch (face) {
+    case FACE_AGENTS:
+        if (link_kind() == LINK_NONE) open_row(l, IC_BOOK, "", PG_INFO_CARD, DOC_HUB);
+        else open_row(l, IC_LAPTOP, "", PG_AGENTS, 0);
+        break;
+    case FACE_TODAY:   open_row(l, IC_CLOCK, "", PG_TODAY, 0); break;
+    case FACE_PASS:    fill_pass(l); break;
+    case FACE_INVEST:  open_row(l, IC_COIN, "", PG_MARKET, 0); break;
+    case FACE_MARKETS: open_row(l, IC_CHART, "", PG_MARKET, 1); break;
+    default:           open_row(l, IC_CHIP, "", PG_MAC_STATS, 0); break;
+    }
+}
+
 static void fill_settings(List *l) {
     char v[24];
     action_row(l, IC_LANG, "Language 语言", T("EN", "中文"), CODE_LANGUAGE, 0);
+    open_row(l, IC_SLIDES, T("Home pages", "主屏页面"), PG_HOME_PAGES, 0);
     snprintf(v, sizeof(v), "%d%%", store_brightness());
     add(l, IC_SUN, T("Brightness", "屏幕亮度"), v, IK_OPEN, PG_BRIGHT_SLIDER, 0);
     snprintf(v, sizeof(v), "%d%%", store_volume());
@@ -300,15 +357,18 @@ static void fill_settings(List *l) {
     open_row(l, IC_UNDO, T("Original firmware", "恢复原厂系统"), PG_CONFIRM, CF_BOOT_STOCK);
 }
 
+static const char *alarm_row(char v[24]) {
+    if (alarm_due_s()) alarm_time_text(v);
+    else v[0] = '\0';
+    return v;
+}
+
 void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count) {
     List l = { out, 0 };
     char v[24];
     switch (page) {
     case PG_HOME:
-        if (link_kind() == LINK_NONE) open_row(&l, IC_BOOK, "", PG_INFO_CARD, DOC_HUB);
-        else open_row(&l, IC_LAPTOP, "", PG_AGENTS, 0);
-        open_row(&l, IC_CLOCK, "", PG_TODAY, 0);
-        fill_pass(&l);
+        for (int i = 0; i < home_faces(); i++) fill_home_face(&l, home_face(i));
         open_row(&l, IC_KEY, T("Keys", "密钥"), PG_KEYS, 0);
         open_row(&l, IC_REMOTE, T("Remote", "遥控"), PG_REMOTES, 0);
         wifi_state(v, sizeof(v));
@@ -321,6 +381,7 @@ void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count) {
     case PG_KEYS:
         open_row(&l, IC_SHIELD, T("2FA codes", "动态验证码"), PG_TOTP_MENU, 0);
         open_row(&l, IC_PASSWORD, T("Passwords", "密码库"), PG_VAULT_MENU, 0);
+        open_row(&l, IC_LOCK, T("SSH key", "SSH 密钥"), PG_SSH_KEY, 0);
         open_row(&l, IC_CMD, T("Shortcuts", "快捷键"), PG_MACRO_MENU, 0);
         open_row(&l, IC_GLOBE, T("HTTP keys", "HTTP 按键"), PG_HTTP_MENU, 0);
         open_row(&l, IC_POWER, T("Wake a PC", "唤醒电脑"), PG_WOL_MENU, 0);
@@ -360,12 +421,17 @@ void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count) {
     case PG_LAB_MENU:
         open_row(&l, IC_MIC, T("Speak to type", "说话打字"), PG_TALK, 0);
         open_row(&l, IC_BOOK, T("Speak a note", "语音笔记"), PG_TALK, TALK_NOTE);
+        open_row(&l, IC_COIN, T("Investments", "投资行情"), PG_MARKET, 0);
         open_row(&l, IC_CHART, T("Speed test", "网速测试"), PG_SPEED, 0);
         wifi_share_row(&l);
         open_row(&l, IC_QR, T("Copied text", "剪贴板二维码"), PG_CLIP, 0);
         open_row(&l, IC_CHIP, T("Mac status", "Mac 状态"), PG_MAC_STATS, 0);
+        add(&l, IC_BELL, T("Alarm", "闹钟"), alarm_row(v), IK_OPEN, PG_ALARM, 0);
+        open_row(&l, IC_SHIELD, T("Guard dog", "看门狗"), PG_GUARD, 0);
+        open_row(&l, IC_WAVE, T("Sonar", "声呐测距"), PG_SONAR, 0);
         open_row(&l, IC_TIMER, T("Timer", "计时器"), PG_TIMERS, 0);
         open_row(&l, IC_TORCH, T("Torch", "手电筒"), PG_TORCH, 0);
+        open_row(&l, IC_BOLT, T("Vitals", "胸牌状态"), PG_VITALS, 0);
         open_row(&l, IC_GAME, T("Extras", "更多"), PG_EXTRAS, 0);
         break;
     case PG_EXTRAS:
@@ -382,6 +448,7 @@ void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count) {
         open_row(&l, IC_BIRD, T("Sky Runner", "飞鸟"), PG_FLAPPY, 0);
         break;
     case PG_SETTINGS: fill_settings(&l); break;
+    case PG_HOME_PAGES: fill_home_pages(&l); break;
     case PG_MAC_BRIDGE:
         need_wifi_row(&l);
         for (size_t i = 0; i < sizeof(MAC_ACTIONS) / sizeof(MAC_ACTIONS[0]); i++)
@@ -494,6 +561,7 @@ void menu_run_action(int code, int arg2) {
         store_set_sleep_sec(next);
         return;
     }
+    case CODE_HOME_PAGE: home_toggle(arg2, now); break;
     case CODE_SAY:
         store_set_say(!store_say());
         if (store_say() && !store_volume()) ui_toast(T("The volume is 0", "音量是 0，听不到"), true, now);

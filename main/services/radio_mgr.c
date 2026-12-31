@@ -125,9 +125,12 @@ static void wifi_stack_halt(void) {
     }
 }
 
+static bool s_sense;
+
 static esp_err_t wifi_create_core(void) {
     radio_mgr_init_base();
     wifi_init_config_t wc = WIFI_INIT_CONFIG_DEFAULT();
+    wc.csi_enable = s_sense;
     // Store WiFi RAM only so base NVS (with user bonds & stock keys) is never dirtied
     esp_err_t e = esp_wifi_init(&wc);
     if (e != ESP_OK) return e;
@@ -276,6 +279,14 @@ esp_err_t radio_wifi_stop(void) {
         if (s_kind == KB_RADIO_WIFI) s_kind = KB_RADIO_NONE;
     }
     return ESP_OK;
+}
+
+void radio_wifi_sense(bool on) {
+    if (on == s_sense) return;
+    s_sense = on;
+    if (s_kind != KB_RADIO_WIFI || s_ap_netif) return;
+    radio_wifi_stop();
+    (void)radio_wifi_start_sta(true);
 }
 
 esp_err_t radio_wifi_scan_start(void) {

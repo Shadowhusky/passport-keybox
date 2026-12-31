@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 #define KB_FW_NAME     "Passport KeyBox"
-#define KB_FW_VERSION  "3.4.0"
+#define KB_FW_VERSION  "3.6.0"
 
 // Deferred requests posted to main application task (from serial task, button callback or timers)
 enum {
@@ -23,6 +23,8 @@ enum {
 
     KB_REQ_DEEP_SLEEP       = 10,   // main task shuts down radios/audio cleanly then terminal deep sleep
     KB_REQ_AP_WIZARD        = 11,   // enter standalone KeyBox-Setup WPA2 AP + mobile web config page
+    KB_REQ_GUARD            = 12,   // the guard dog needs a restart to feel the room through Wi-Fi
+    KB_REQ_GUARD_SILENT     = 13,
 };
 
 void app_keybox_post_request(int req_id);

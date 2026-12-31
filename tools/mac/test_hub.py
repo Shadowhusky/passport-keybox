@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import keybox_tools
@@ -315,6 +317,7 @@ class HubRun:
             self.http, self.link = one.getsockname()[1], two.getsockname()[1]
         self.home, self.usb = home, usb
         self.claude = FakeClaude()
+        self.market = FakeMarket()
         self.lines: list[str] = []
         tool = home.folder / "speed"
         tool.write_text(SPEED_TOOL)
@@ -329,7 +332,7 @@ class HubRun:
         self.start()
 
     def start(self) -> None:
-        env = {**os.environ, "ANTHROPIC_BASE_URL": self.claude.url, "HOME": str(self.home.folder), "PATH": f"{self.home.folder}/.local/bin:{os.environ['PATH']}", "KEYBOX_DRY_RUN": "1", "KEYBOX_SPEED_TOOL": str(self.home.folder / "speed"), "KEYBOX_EYE_HELPER": str(self.home.folder / "eye"), "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "ANTHROPIC_BASE_URL": self.claude.url, "HOME": str(self.home.folder), "PATH": f"{self.home.folder}/.local/bin:{os.environ['PATH']}", "KEYBOX_DRY_RUN": "1", "KEYBOX_T212_URL": self.market.url, "KEYBOX_QUOTES_URL": self.market.url + "/quotes", "KEYBOX_SPEED_TOOL": str(self.home.folder / "speed"), "KEYBOX_EYE_HELPER": str(self.home.folder / "eye"), "PYTHONUNBUFFERED": "1"}
         self.proc = subprocess.Popen([sys.executable, str(HERE / "keybox_hub.py"), "--http-port", str(self.http), "--link-port", str(self.link), "--port", str(self.usb)],
                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         threading.Thread(target=lambda out: [self.lines.append(line.rstrip()) for line in out], args=(self.proc.stdout,), daemon=True).start()
@@ -478,7 +481,7 @@ def test_link(run: HubRun) -> None:
     badge = Badge(run.link)
     greeting = badge.greet()
     check("hello, agents and today come in this order", [m["t"] for m in greeting] == ["hello", "agents", "today"])
-    check("the hello has all its fields", set(greeting[0]) == {"t", "mac", "epoch", "tz", "type", "ai"} and greeting[0]["type"] is True)
+    check("the hello has all its fields", set(greeting[0]) == {"t", "v", "mac", "epoch", "tz", "type", "ai"} and greeting[0]["type"] is True)
     frame = bytearray(badge.frame(b"J", b'{"t":"ping"}'))
     frame[-1] ^= 1
     badge.sock.sendall(frame)
@@ -500,6 +503,10 @@ def test_agents(run: HubRun, home: Home) -> Badge:
     event = badge.wait("event")
     check("work to done", event and event["st"] == "done" and event["name"] == "Paint the door" and 89 <= event["secs"] <= 130 and event["text"].startswith("The door is painted."), str(event and event["secs"]))
 
+    badge.send(t="get", id=event["id"], peek=True)
+    detail = badge.wait("agent")
+    check("a look from the list does not count as read", detail and detail["st"] == "done" and detail["app"] == "claude" and "r" in detail["can"]
+          and badge.wait("agents", lambda m: ("Paint the door", "idle") in names(m), timeout=1.5) is None, str(detail))
     badge.send(t="get", id=event["id"])
     detail = badge.wait("agent")
     check("details of one agent", detail and detail["ask"] == "Paint the door blue" and detail["text"] == "The door is painted.\n- two coats\n- it dries now" and detail["st"] == "done")
@@ -508,6 +515,14 @@ def test_agents(run: HubRun, home: Home) -> Badge:
     home.write(2, home.asks("And the window?"))
     home.session(2, "busy")
     check("back at work", badge.wait("agents", lambda m: ("Paint the door", "work") in names(m)))
+    for step in (home.uses("Read", "r1", file_path="/tmp/house/window.txt"), home.uses("Bash", "b1", command="make paint", description="Mix the paint")):
+        home.write(2, step)
+    now = badge.wait("agent", lambda m: m.get("i") == 2)
+    check("what it does now comes by itself while the badge shows it", now and (now["do"], now["on"]) == ("run", "Mix the paint"), str(now))
+    badge.send(t="get", id="")
+    time.sleep(0.3)
+    home.write(2, home.uses("Edit", "e1", file_path="/tmp/house/door.txt"))
+    check("and stops when nobody looks", badge.wait("agent", timeout=2.5) is None)
     home.write(2, home.uses("AskUserQuestion", "q1", questions=[{"question": "Which blue do you want?"}]))
     event = badge.wait("event")
     check("a question inside of a turn", event and event["st"] == "ask" and event["text"] == "Which blue do you want?")
@@ -894,6 +909,42 @@ def test_replies(run: HubRun, home: Home, badge: Badge) -> None:
     badge.send(t="reply", n=shown["n"])
     check("and are sent once", badge.wait("said")["how"] == "gone")
 
+    work()
+    home.write(2, home.says("Done. Shall I go on?"))
+    home.session(2, "idle")
+    hook = Hook(home, 2, "Stop")
+    badge.send(t="get", id=key)
+    shown = badge.wait("agent", lambda m: m.get("n") and m["st"] == "ask")
+    badge.wait("did", timeout=0.3)
+    badge.send(t="reply", n=shown["n"], s="可以，就这么做。")
+    did = badge.wait("did")
+    code, _, err = hook.ends() or (0, "", "")
+    check("words chosen on the badge arrive at once", did and did["ok"] and code == 2 and "可以，就这么做。" in err, err)
+    badge.send(t="reply", n=shown["n"], s="Go on.")
+    check("and only once", badge.wait("did")["ok"] is False)
+
+    program = home.folder / ".local/bin/claude"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    program.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{home.folder}/claude.txt"\n')
+    program.chmod(0o755)
+    badge.send(t="act", id=key, a="stop")
+    check("only a job in the background can be stopped", badge.wait("did")["ok"] is False and not (home.folder / "claude.txt").exists())
+    home.session(30, "busy", name="Night shift", kind="bg")
+    badge.wait("agents", lambda m: ("Night shift", "work") in names(m))
+    badge.send(t="act", id=home.key(30)[-8:], a="stop")
+    check("and is, by its id", badge.wait("did", timeout=12)["ok"] and (home.folder / "claude.txt").read_text().split() == ["stop", home.key(30)[:8]])
+    (home.sessions / "30.json").unlink()
+    program.unlink()
+    badge.send(t="get", id=key)
+    can = badge.wait("agent", lambda m: m["id"] == key)["can"]
+    badge.send(t="act", id=key, a="show")
+    check("its window comes up when it has one", badge.wait("did")["ok"] == ("w" in can), can)
+    badge.send(t="act", id=key, a="read")
+    did, on, off = badge.wait("did"), badge.wait("voice", lambda m: m.get("on"), timeout=20), None
+    badge.send(t="hush")
+    off = badge.wait("voice", lambda m: m.get("on") is False, timeout=10)
+    check("its words are read out, until the badge has enough", did and did["ok"] and on and off)
+
     tool = home.folder / ".local/bin/codex"
     tool.parent.mkdir(parents=True, exist_ok=True)
     tool.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{home.folder}/codex.txt"\n')
@@ -938,6 +989,108 @@ def test_settings() -> None:
         check("a file that cannot be read is left alone", real.read_text() == "{ not json")
 
 
+def test_ssh(run: HubRun, home: Home, badge: Badge) -> None:
+    """The real sshd and ssh of this Mac, on a port of their own, with a key that only this badge has."""
+    folder = home.folder / "sshd"
+    folder.mkdir(mode=0o700)
+    own = ec.generate_private_key(ec.SECP256R1())
+    point = own.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    agent = home.folder / ".config/keybox/ssh.sock"
+    env = {**os.environ, "SSH_AUTH_SOCK": str(agent)}
+
+    def quiet(*args, **more):
+        return subprocess.run(args, capture_output=True, text=True, timeout=20, env=env, **more)
+
+    check("no key in the badge: none is offered", quiet("ssh-add", "-l").returncode != 0)
+    badge.send(t="key", n=1, d=base64.b64encode(point).decode())
+    check("the badge's key is offered", until(lambda: "KeyBox (ECDSA)" in quiet("ssh-add", "-l").stdout))
+    check("only its owner can reach the agent", agent.stat().st_mode & 0o777 == 0o600)
+    quiet("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(folder / "host"))
+    public = (home.folder / ".config/keybox/ssh.pub").read_text()
+    (folder / "allowed").write_text(public)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (folder / "config").write_text(f"Port {port}\nListenAddress 127.0.0.1\nHostKey {folder}/host\nAuthorizedKeysFile {folder}/allowed\nStrictModes no\n"
+                                   f"PidFile none\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nForceCommand /bin/echo inside\n")
+    server = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(folder / "config")], stderr=subprocess.DEVNULL)
+    known = home.folder / ".ssh"
+    known.mkdir(exist_ok=True)
+    kind, key = (folder / "host.pub").read_text().split()[:2]
+    (known / "known_hosts").write_text(f"[127.0.0.1]:{port},lamp.example {kind} {key}\n")
+    login = ["ssh", "-F", "none", "-o", f"UserKnownHostsFile={known}/known_hosts", "-o", f"IdentityAgent={agent}", "-o", "IdentityFile=none", "-o", "BatchMode=yes", "-p", str(port), "127.0.0.1"]
+
+    def start(*args) -> subprocess.Popen:
+        return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+
+    def signed(asks: dict) -> str:
+        r, s = utils.decode_dss_signature(own.sign(base64.b64decode(asks["d"]), ec.ECDSA(hashes.SHA256())))
+        return base64.b64encode(r.to_bytes(32, "big") + s.to_bytes(32, "big")).decode()
+
+    try:
+        until(lambda: socket.socket().connect_ex(("127.0.0.1", port)) == 0)
+        for _ in range(6):                          # a number that starts with a high bit is written differently
+            session = start(*login)
+            asks = badge.wait("sign")
+            if not asks:
+                break
+            badge.send(t="sig", n=asks["n"], s=signed(asks))
+            session.wait(10)
+        words = session.stdout.read()
+        check("the real ssh logs in with it", asks and "inside" in words, words[:200])
+        check("and the badge is told where, and by what", asks and asks["host"] == f"[127.0.0.1]:{port}" and asks["by"].startswith("ssh"), str({**(asks or {}), "d": ""}))
+        session = start(*login)
+        asks = badge.wait("sign")
+        badge.send(t="sig", n=asks["n"], err="no")
+        check("no on the badge: no login", session.wait(10) != 0)
+        session = start(*login)
+        asks = badge.wait("sign")
+        session.kill()
+        session.wait()
+        check("ssh was stopped: the question goes away", badge.wait("sign", lambda m: m.get("off")) == {"t": "sign", "n": asks["n"], "off": True})
+        note = folder / "note"
+        note.write_text("words\n")
+        (folder / "own.pub").write_text(public)
+        signing = start("ssh-keygen", "-Y", "sign", "-n", "file", "-f", str(folder / "own.pub"), str(note))
+        asks = badge.wait("sign")
+        badge.send(t="sig", n=asks["n"], s=signed(asks))
+        signing.wait(10)
+        (folder / "signers").write_text("me " + public)
+        good = quiet("ssh-keygen", "-Y", "verify", "-f", str(folder / "signers"), "-I", "me", "-n", "file", "-s", str(note) + ".sig", input="words\n")
+        check("it signs files, and ssh-keygen agrees", good.returncode == 0, good.stderr + good.stdout)
+    finally:
+        server.terminate()
+        server.wait()
+    badge.send(t="key", n=0, d="")
+    check("deleted on the badge: not offered any more", until(lambda: quiet("ssh-add", "-l").returncode != 0))
+    badge.send(t="guard", k="move")
+    check("the guard dog tells the Mac", until(lambda: any("Guard dog: something moves" in line for line in run.lines)))
+
+
+def test_ssh_config() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / ".ssh/config"
+        path.parent.mkdir()
+        before = "ServerAliveInterval 30\n\nHost lamp\n    User me\n"
+        path.write_text(before)
+
+        def switch(*to: str) -> str:
+            return subprocess.run([sys.executable, str(HERE / "keybox_cli.py"), "ssh", *to], env={**os.environ, "HOME": folder}, capture_output=True, text=True).stdout
+
+        def option(host: str, name: str) -> str:
+            out = subprocess.run(["ssh", "-F", str(path), "-G", host], capture_output=True, text=True).stdout
+            return next((line.split(" ", 1)[1] for line in out.splitlines() if line.startswith(name + " ")), "")
+
+        switch("on", "github.com")
+        once = path.read_text()
+        check("ssh on: this host asks the badge, the other options stay", "keybox/ssh.sock" in option("github.com", "identityagent") and not option("lamp", "identityagent") and
+              option("lamp", "user") == "me" and option("lamp", "serveraliveinterval") == "30")
+        switch("on", "github.com")
+        check("ssh on, twice: the same", path.read_text() == once)
+        switch("off")
+        check("ssh off: the file is as it was", path.read_text() == before)
+
+
 def test_keys(run: HubRun, badge: Badge) -> None:
     start = len(run.lines)
     badge.send(t="hid", l=["K 2 4", "K 0 0", "C 233", "M 0 3 0 0", "T aGk=", "K 2 4; rm", "Q", 7])
@@ -979,6 +1132,76 @@ def test_tools(run: HubRun, badge: Badge) -> None:
     check("the clipboard answers", "ok" in (badge.wait("clip") or {}))
     check("what is copied", keybox_tools.clip_message(" https://a.b ", False) == {"t": "clip", "ok": True, "text": "https://a.b"} and
           [keybox_tools.clip_message(*given).get("err") for given in (("x", True), (" ", False), ("字" * 111, False))] == ["hidden", "empty", "long"])
+
+
+class FakeMarket:
+    """Trading 212 and the quotes. `broken`: the status it answers with."""
+
+    def __init__(self) -> None:
+        self.broken, self.price, self.asked, self.logins = 0, 110.0, [], set()
+        market = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                market.asked.append(self.path)
+                at = int(time.time()) - 600
+                held = [{"instrument": {"ticker": f"T{i}", "name": f"Thing {i}", "currency": "USD"}, "quantity": 1.5, "currentPrice": market.price, "averagePricePaid": 100.0,
+                         "walletImpact": {"currency": "GBP", "totalCost": 100.0 + i, "currentValue": 110.0 + i, "unrealizedProfitLoss": 10.0}} for i in range(8)]
+                answers = {"/api/v0/equity/positions": held, "/api/v0/equity/account/summary": {"currency": "GBP", "totalValue": 1234.5, "investments": {"totalCost": 200, "unrealizedProfitLoss": -20}}}
+                if self.path in answers:
+                    market.logins.add(self.headers.get("Authorization"))
+                body = json.dumps(answers.get(self.path, {"GC=F": {"previousClose": 100, "fulldayPrice": 101.5, "timestamp": [at, at + 300, at + 600], "close": [100, None, 101.5]},
+                                                          "CL=F": {"previousClose": 80, "fulldayPrice": 76, "timestamp": [], "close": None}})).encode()
+                self.send_response(market.broken or 200)
+                if market.broken == 302:
+                    self.send_header("Location", "/elsewhere")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def test_markets(run: HubRun, home: Home, badge: Badge) -> None:
+    market, config = run.market, home.folder / ".config" / "keybox"
+
+    def ask(tab: int, key: int = 0, part: int = 0) -> dict:
+        badge.kept.clear()
+        badge.send(t="mkt", tab=tab, k=key, l="en")
+        return badge.wait("mkt", lambda m: m["tab"] == tab and m["i"] == part) or {}
+
+    check("holdings: no key", ask(0)["st"] == "key" and not market.logins)
+    (config / "trading212.json").write_text('{"key": "id", "secret": "word"}')
+    first = ask(0)
+    check("holdings: total, gain and rows", (first["sum"], first["g"], first["c"], first["n"]) == ("£1,234.50", "-£20.00", -10.0, 8) and
+          first["r"][0] | {"k": 0} == {"k": 0, "n": "Thing 7", "s": "1.5", "p": "$110.00", "c": 9.35}, str(first)[:300])
+    check("the login", market.logins == {"Basic " + base64.b64encode(b"id:word").decode()})
+    check("more rows than one message holds", len(ask(0, part=6).get("r", [])) == 2)
+    market.price = 120.0
+    time.sleep(1.9)
+    ask(0, first["r"][0]["k"])
+    one = badge.wait("mkt1") or {}
+    check("one holding", (one.get("p"), one.get("g"), one.get("f")) == ("$120.00", "+£10.00", ["1.5", "£117.00", "$100.00"]), str(one)[:300])
+    market.broken = 302
+    time.sleep(1.9)
+    old = ask(0)
+    check("no answer: the last prices and their time", old["st"] == "net" and old["has"] and old.get("at") and "/elsewhere" not in market.asked, str(old)[:200])
+    market.broken = 0
+    rows = ask(1)["r"]
+    check("the watchlist", [(row["n"], row["p"], row["c"], row["s"]) for row in rows] == [("Gold", "101.50", 1.5, "late"), ("Oil", "76.00", -5.0, "late")], str(rows))
+    ask(1, rows[0]["k"])
+    gold = badge.wait("mkt1") or {}
+    check("one market", gold.get("f") == ["100.00", "101.50", "100.00"] and len(base64.b64decode(gold["l"])) == 96 and gold["m"] == 0, str(gold)[:300])
+    check("nobody else learns what is held", not any("T1" in path or "Thing" in path for path in market.asked))
+    (config / "trading212.json").write_text('{"key": "id", "secret": "other"}')
+    market.broken = 401
+    check("a refused key", ask(0)["st"] == "refused")
+    market.broken = 0
+    (config / "trading212.json").unlink()
 
 
 def test_reconnect(run: HubRun) -> None:
@@ -1031,7 +1254,7 @@ def main() -> None:
     if "--vector" in sys.argv:
         show_vector()
         return
-    parts = sys.argv[1:] or ["speech", "replies", "assistant", "rest"]        # each can run in its own process, at the same time
+    parts = sys.argv[1:] or ["speech", "replies", "ssh", "assistant", "rest"]        # each can run in its own process, at the same time
     began = time.monotonic()
     folder = Path(tempfile.mkdtemp(prefix="keybox-hub-test-"))
     home = Home(folder)
@@ -1063,12 +1286,16 @@ def main() -> None:
             test_speech(run, home, badge)
         if "replies" in parts:
             test_replies(run, home, badge)
+        if "ssh" in parts:
+            test_ssh_config()
+            test_ssh(run, home, badge)
         if "assistant" in parts:
             test_assistant(run, home, badge)
         if "rest" in parts:
             test_harmless()
             test_settings()
             test_tools(run, badge)
+            test_markets(run, home, badge)
             test_keys(run, badge)
         test_reconnect(run)
         usb = test_usb(run, usb, path)

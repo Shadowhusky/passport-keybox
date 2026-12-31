@@ -105,7 +105,7 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 <div class="in hero">
 <div class="lead">
 <h1><span class="en">Step away. The husky keeps watch.</span><span class="zh"><span class="nb">你去倒杯水，</span><span class="nb">哈士奇帮你盯着。</span></span></h1>
-<p><span class="en">KeyBox is firmware for the FoloToy AI Passport badge. It watches your coding agents, does jobs on your Mac when you ask out loud, and types your codes and passwords.</span><span class="zh">KeyBox 是给 FoloToy AI Passport 胸牌用的固件：盯着编程 Agent，听你一句话去操作 Mac，还替你输验证码和密码。</span></p>
+<p><span class="en">KeyBox is firmware for the FoloToy AI Passport badge. It watches your coding agents, does jobs on your Mac when you ask out loud, types your codes, and guards your desk.</span><span class="zh">KeyBox 是给 FoloToy AI Passport 胸牌用的固件：盯着编程 Agent，听你一句话去操作 Mac，替你输验证码，还能帮你看着工位。</span></p>
 <p class="try"><span class="en">The badge here runs the real screens. Press its buttons, or pick a feature. Names, accounts and numbers are made up.</span><span class="zh">这块胸牌跑的就是真界面，直接按，或者选一个功能看看。里面的名字、账号和数字都是示例。</span></p>
 <p class="kbd"><span class="en">Click a button once, then ↑ ↓ and Enter work too.</span><span class="zh">点一下按键，之后用 ↑ ↓ 和回车也行。</span></p>
 </div>
@@ -149,7 +149,7 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 </ol><p style="margin-top:32px"><a class="go box px" href="https://github.com/Shadowhusky/passport-keybox"><span class="en">Code and README</span><span class="zh">代码和说明</span></a></p></div></div></section>
 </main>
 <footer class="band"><div class="in"><img class="dog" style="--n:112;margin:0" src="art/asleep.png" alt="" width="112" height="65">
-<p><span class="en">KeyBox 3.4.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.4.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
+<p><span class="en">KeyBox 3.6.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.6.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
 <script>
 const film=()=>{const v=document.getElementById('vid'),l=zh?'zh':'en';if(v.dataset.l===l)return;v.dataset.l=l;v.poster=`art/film.${l}.webp`;v.src=`film/keybox-${l}.mp4`;v.setAttribute('aria-label',zh?'KeyBox 短片，39 秒':'KeyBox film, 39 seconds')}
 document.getElementById('vid').onerror=()=>document.getElementById('film').remove()
@@ -161,20 +161,21 @@ film()
 const $=i=>document.getElementById(i),root=document.documentElement
 const L=(e,z)=>`<span class="en">${e}</span><span class="zh">${z}</span>`
 
-// Page of the badge (-1 alert, -2 assistant example, -3 speak to type, -4 a session that waits), its parameter, Wi-Fi or Bluetooth, label, text.
+// Page of the badge (-1 alert, -2 assistant example, -3 speak to type, -4 a session that waits, -5 SSH asks, -6 the guard dog at work, -7 sunrise), its parameter, Wi-Fi or Bluetooth, label, text.
 const F=[
 {tab:['Agents','Agent'],head:['Who works, who waits for you','谁在干活，谁在等你'],to:[
  [1,0,1,'Home screen','主屏','Every Claude Code and Codex session on your Mac, and how long each one has been at it.','Mac 上的 Claude Code 和 Codex 会话都在这里，干了多久也看得到。'],
  [-1,0,1,'It needs you','有事找你','An agent has a question. The badge chimes and shows it. Press OK, pick an answer with Up and Down, and press OK again. Or hold OK and say it.','有 Agent 要问你，胸牌响一声，把问题显示出来。按确定键打开，用上下键选答案，再按确定键发出去。也可以按住确定键，直接说。'],
  [-4,3,1,'It wants a yes','等你点头','An agent may not run a command without you. The badge shows all of it. OK allows it once, Down refuses.','有条命令要你同意才能运行，胸牌会把整条命令显示出来。按确定键允许这一次，按下键拒绝。'],
  [-1,3,1,'It is done','干完了','A longer job has ended, and you see its last words. Settings can turn these calls off.','费时的活干完了，也会叫你，还能看到它最后说的话。不想被打扰，可以在设置里关掉。'],
- [16,0,1,'The list','会话列表','Pick one to see what you asked and what it answered last.','选一个，看看你让它做什么、它最后怎么回的。']]},
+ [16,0,1,'The list','会话列表','The marked session shows its last words below. OK opens it: the step it is at, what it says, what you asked. OK again is its menu, with quick answers.','选中哪个，下面就是它最后说的话。按确定键打开，看它做到哪一步、说了什么。再按一次是菜单，可以一键回复。']]},
 {tab:['Voice','语音'],head:['Say it, and your Mac does it','动动嘴，Mac 就去做'],to:[
  [-2,0,1,'Play an example','看个例子','Hold OK on the home screen, speak, let go. Claude looks at your screen when it has to, then clicks, types and scrolls. Coding jobs go to Claude Code. It asks you before it sends, deletes or buys. Move the mouse, and it stops.','在主屏按住确定键说话，说完松手。需要时 Claude 会看屏幕，自己点、自己打字、自己翻页。写代码的活交给 Claude Code。发送、删除、付款之前先问你。你一动鼠标，它就停。'],
  [-3,0,1,'Just type it','只打字','No API key? Then your words are typed where the cursor is, in Chinese, English or both. Your Mac turns speech into text by itself.','没有 API 密钥，说的话会直接打在光标处，中文、英文、混着说都行。转文字在你自己的 Mac 上完成。']]},
 {tab:['Keys','密钥'],head:['Codes and passwords, typed for you','验证码和密码，不用手输'],to:[
  [30,0,0,'2FA code','验证码','Click the box on your computer, then press OK. The badge types the code after 3 seconds. Press OK again to cancel.','先在电脑上点一下输入框，再按确定键，3 秒后胸牌自己输入。按错了，再按一次就取消。'],
  [31,0,0,'Password','账号密码','User name, next box, password, Enter, all in one go. Press OK and watch the computer.','用户名、跳到下一格、密码、回车，一口气输完。按确定键，看看电脑收到了什么。'],
+ [-5,0,1,'SSH key','SSH 密钥','This key lives in the badge. ssh and git push wait until you press OK, whoever typed the command: you or an agent. Here, Claude Code wants to push.','这把密钥只存在胸牌里。ssh 和 git push 都要等你按下确定键，不管命令是你敲的还是 Agent 敲的。这里是 Claude Code 想推送代码。'],
  [5,0,0,'Shortcuts','快捷键','One press for a key combination: lock the screen, take a screenshot, open search.','按一下就是一组快捷键：锁屏、截图、打开搜索。'],
  [40,0,0,'New password','生成密码','A strong password, a hex key or a UUID. Hold Up to type it. Nothing is stored.','强密码、十六进制密钥或 UUID，按住上键直接输入，不保存。']]},
 {tab:['Today','今天'],head:['What is next, and when it rains','接下来忙什么，几点下雨'],to:[
@@ -183,12 +184,19 @@ const F=[
 {tab:['Pass','名片'],head:['A pass people can scan','戴在身上的名片'],to:[
  [1,2,1,'Home screen','主屏','Your name, a line about you, and your link as a code.','你的名字、一句介绍，还有你的链接二维码。'],
  [55,0,1,'Big code','放大二维码','Press OK on the pass, and the code gets big. A phone camera opens your link.','在名片上按确定键，二维码就放大。对方用手机一扫，就能打开你的链接。']]},
+{tab:['Senses','感知'],head:['It hears, and it feels the room','听得见，也感觉得到'],to:[
+ [-6,0,1,'Guard dog','看门狗','Leave the badge on your desk. A person who moves changes the Wi-Fi signal, and the husky notices. It barks and writes down when. Here, somebody walks by in a moment.','把胸牌留在桌上。有人走动，Wi-Fi 信号就会变，哈士奇察觉到就叫，还会记下时间。这里马上会有人路过。'],
+ [66,0,1,'Sonar','声呐测距','How far is the wall? The speaker chirps, the microphone hears the echoes, and the screen draws them. The red one is the clearest. Up to 3 m.','离墙多远？扬声器发出短促的声音，麦克风接收回声，屏幕把回声画出来，红色的最清楚。最远 3 米。'],
+ [60,0,1,'Alarm','闹钟','Set it with the three buttons, or by voice. The badge can sleep deeply until then, so the battery lasts for days.','用三个按键设，也可以直接说。响之前胸牌可以一直深度睡眠，电池能用好几天。'],
+ [-7,0,1,'Sunrise','日出','The screen gets light for five minutes before the tune plays. Sped up here.','响铃前五分钟，屏幕慢慢变亮，然后才放音乐。这里是快放。'],
+ [63,0,1,'Vitals','胸牌状态','How long the battery will last, how warm the chip is, how good the signal.','电池还能用多久，芯片热不热，信号好不好。']]},
 {tab:['Tools','工具'],head:['Small things, close at hand','顺手的小工具'],to:[
  [1,3,1,'Menu','菜单','Everything else is in the menu. Walk through it with the three buttons.','其余的都在菜单里，用三个按键随便逛。'],
  [56,0,1,'Speed test','测网速','How fast is your Mac’s internet right now? Press OK and wait ten seconds.','Mac 现在网速多少？按确定键，等十秒。'],
  [57,0,1,'Share Wi-Fi','分享 Wi-Fi','Guests scan the code and are online. The code holds the password, so show it only to people you would tell it to.','客人扫一下就连上网。码里有密码，只给你愿意告诉的人看。'],
  [58,0,1,'Copied text','复制的内容','Copy a link on the Mac, scan it off the badge, and it is on your phone.','在 Mac 上复制链接，用手机扫一下胸牌，就到手机上了。'],
  [59,0,1,'Mac status','Mac 状态','Processor, memory, free space, and the apps that work hardest.','处理器、内存、剩余空间，还有哪些应用最忙。'],
+ [67,0,1,'Investments','投资行情','Your Trading 212 holdings, live. Go down to Markets for gold, indices and Bitcoin, or press Hide amounts to cover the money. Sample numbers here.','Trading 212 的持仓，实时更新。往下选“看行情”，有黄金、指数和比特币；选“隐藏金额”就遮住钱数。这里是示例数字。'],
  [37,0,0,'Timer','计时','Stopwatch and countdown. The alarm rings on whatever page you are on.','秒表和倒计时，停在哪个页面都会响。'],
  [36,0,0,'Find a device','找设备','Lost your headphones? Walk around with the badge. More bars means closer.','耳机找不到了？拿着胸牌走走，格数越多离得越近。'],
  [33,0,0,'Slides','翻页','Next, back, black screen, and a pointer.','上一页、下一页、黑屏，还有指针。'],
@@ -198,8 +206,8 @@ const F=[
  [9,0,1,'Wake a PC','唤醒电脑','Wakes a sleeping computer in your network. Turn on Wake-on-LAN there first.','叫醒局域网里休眠的电脑，要先在那台电脑上打开网络唤醒。'],
  [43,0,0,'Torch','手电筒','The whole screen turns white. Up and Down change the light.','整块屏幕变白，上下键调亮度。'],
  [41,0,0,'Snake','贪吃蛇','For the lift. Up and Down turn.','等电梯时玩一把，上下键转弯。']]}]
-const HOME=[0,3,4,5]
-const owner=p=>[16,52,53].includes(p)?0:p===54?1:[2,3,4,5,30,31,40].includes(p)?2:p===17?3:p===55?4:5
+const HOME=[0,3,4,6]
+const owner=p=>[16,52,53].includes(p)?0:p===54?1:[2,3,4,5,30,31,40,64,65].includes(p)?2:p===17?3:p===55?4:[60,61,62,63,66].includes(p)?5:6
 
 $('tabs').innerHTML=F.map((f,i)=>`<button class="box px" data-t="${i}">${L(...f.tab)}</button>`).join('')
 let tab=-1,chip=-1
@@ -235,6 +243,8 @@ const event=line=>{const m=line.trim().match(/^(hid: )?(\S+) ?([\s\S]*)$/);if(!m
   else if(v==='talk stop drop=1'){script++;idle()}
   else if(v==='talk stop drop=0'&&asking)setTimeout(assist,0)}
  else if(k==='may'){const f=answer;answer=null;f&&f(/yes/.test(v))}
+ else if(k==='ssh'&&/signed|refused/.test(v))say(['On your Mac','你的 Mac 上'],/signed/.test(v)?['git push goes through','git push 继续执行']:['git push is refused','git push 被拒绝'])
+ else if(k==='guard'&&/move|noise/.test(v))say(['On your Mac','你的 Mac 上'],['Guard dog: movement','看门狗：有动静'])
  else if(k==='http')say(['Web address called','访问了网址'],same(HTTP[v]))
  else if(k==='wol')say(['Wake-up call sent to','叫醒了'],same(PCS[v]||PCS[1]))
  else if(k==='mac')say(['Mac button','Mac 按钮'],same(v.replace(/_/g,' ')))
@@ -281,7 +291,7 @@ const where=()=>at===1?'1,'+M._web_sel():''+at
 const follow=()=>{const now=where();if(now===spot)return;spot=now;if(performance.now()-pressed>1500)return
  if(at===54&&F[tab]?.to[chip]&&[-1,-4].includes(F[tab].to[chip][0]))return
  const t=at===1?HOME[Math.min(M._web_sel(),3)]:owner(at),old=tab===t?F[t].to[chip]:null
- if(old&&(old[0]===at&&at!==1||old[0]===-1&&at===53||(old[0]===-1||old[0]===-4)&&at===52||old[0]<-1&&at===54))return
+ if(old&&(old[0]===at&&at!==1||old[0]===-1&&at===53||(old[0]===-1||old[0]===-4)&&at===52||old[0]<-1&&at===54||old[0]===-5&&at===65||old[0]===-6&&at===62||old[0]===-7&&at===61))return
  show(t,at===54?0:F[t].to.findIndex(x=>at===1?x[0]===1:x[0]===at))}
 size();idle()
 ;(window.makeBadge?makeBadge({print:event,printErr(){}}):Promise.reject()).then(m=>{
@@ -302,6 +312,9 @@ const open=x=>{if(!M)return;const[p,a,w]=x;stop();script++;answer=null
  idle()
  if(p===-1)M._web_alert(a)
  else if(p===-4)M._web_answer(a)
+ else if(p===-5)M._web_sign()
+ else if(p===-6)M._web_guard()
+ else if(p===-7)M._web_sunrise()
  else if(p<-1){round=0;M._web_open(1,0);run=setTimeout(()=>{$('k2').classList.add('down');press(2,2);run=setTimeout(()=>{stop();press(2,4)},2400)},600)}
  else M._web_open(p,a)
  at=p<0?1:p;spot=null;pressed=-9e9}

@@ -7,6 +7,8 @@
 #include "hid_engine.h"
 #include "audio_kit.h"
 #include "radio_mgr.h"
+#include "mac_link.h"
+#include "ssh_key.h"
 #include "bsp_display.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -100,6 +102,8 @@ static void timer_key(int kind, int btn, uint32_t now) {
         s_tmr.lap_from_ms = timer_elapsed(now);
     }
 }
+
+bool lab_timer_runs(void) { return s_tmr.running || s_tmr.alarm; }
 
 void lab_background_tick(uint32_t now) {
     if (s_tmr.countdown && s_tmr.running && timer_left(now) == 0) {
@@ -969,7 +973,7 @@ static const struct { Tr ask, why, yes; const char *icon; } CONFIRMS[] = {
         { "Remove KeyBox in your computer's Bluetooth list too, then pair again.", "电脑蓝牙列表里的 KeyBox 也要删除，然后重新配对。" },
         { "Forget", "清除" }, IC_BT_OFF },
     [CF_DEEP_SLEEP] = { { "Go to deep sleep?", "进入深度睡眠？" },
-        { "Everything turns off. A button wakes it. It also wakes after 10 minutes.", "全部功能关闭，按键可以唤醒，10 分钟后也会自动唤醒。" },
+        { "Everything turns off until you press a button or the alarm is due.", "全部功能关闭，按任意键或闹钟到点时醒来。" },
         { "Sleep", "睡眠" }, IC_MOON },
     [CF_BOOT_STOCK] = { { "Start the original firmware?", "启动原厂系统？" },
         { "Your keys stay here. To come back, run keybox toolbox on the Mac.", "密钥会保留。想回来时，在 Mac 上运行 keybox toolbox。" },
@@ -979,9 +983,12 @@ static const struct { Tr ask, why, yes; const char *icon; } CONFIRMS[] = {
     [CF_FORGET_WIFI] = { { "Forget saved Wi-Fi?", "忘记已保存的 Wi-Fi？" },
         { "The network name and password are erased. Other settings stay.", "网络名称和密码会被删除，其他设置不变。" },
         { "Forget", "忘记" }, IC_WIFI_OFF },
+    [CF_FORGET_SSH] = { { "Delete the SSH key?", "删除 SSH 密钥？" },
+        { "It cannot come back. Servers that know it will refuse you.", "删除后无法恢复，用它登录的服务器会拒绝你。" },
+        { "Delete", "删除" }, IC_KEY },
 };
 
-static int confirm_id(void) { return clampi(g_ui.param, CF_CLEAR_BONDS, CF_FORGET_WIFI); }
+static int confirm_id(void) { return clampi(g_ui.param, CF_CLEAR_BONDS, CF_FORGET_SSH); }
 
 static void draw_confirm(void) {
     int id = confirm_id();
@@ -1021,6 +1028,12 @@ static void confirm_key(int kind, int btn) {
         store_forget_wifi();
         ui_go_back();
         toast(T("Saved Wi-Fi erased", "已忘记 Wi-Fi"), false);
+        return;
+    case CF_FORGET_SSH:
+        ssh_key_forget();
+        (void)link_tell_key();
+        ui_go_back();
+        toast(T("SSH key deleted", "SSH 密钥已删除"), false);
         return;
     case CF_BOOT_STOCK:    app_keybox_post_request(KB_REQ_BOOT_STOCK); break;
     case CF_REBOOT_DEVICE: app_keybox_post_request(KB_REQ_REBOOT); break;

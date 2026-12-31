@@ -4,7 +4,9 @@
 #include "crypto_hash.h"
 #include "hid_engine.h"
 #include "radio_mgr.h"
+#include "senses.h"
 #include "serial_proto.h"
+#include "ssh_key.h"
 #include "store.h"
 #include "ui_core.h"
 
@@ -13,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -56,7 +59,7 @@ static struct {
     link_agent_t agent[LINK_MAX_AGENTS];
     int agents, working;
     link_today_t today;
-    bool has_today, can_type, can_ask;
+    bool has_today, can_type, can_ask, can_act;
     link_alert_t alert;
     link_detail_t detail;
     link_said_t said;
@@ -66,7 +69,11 @@ static struct {
     link_speed_t speed;
     link_clip_t clip;
     link_stats_t stats;
-    uint32_t alerts, details, saids, eyes, orders, dids, replies, speeds, clips, stat_count;
+    link_market_t market;
+    link_quote_t *quote;                                            // MARKET_ROWS of them while the page is open
+    link_quote1_t *quote1;
+    link_sign_t sign;
+    uint32_t alerts, details, saids, eyes, orders, dids, replies, speeds, clips, stat_count, signs, markets;
     bool did_ok, replied_ok;
 } s_hub;
 
@@ -128,6 +135,7 @@ static void read_agent(const cJSON *o, link_agent_t *a) {
     ui_utf8_copy(a->id, sizeof(a->id), text(o, "id"));
     ui_utf8_copy(a->name, sizeof(a->name), text(o, "name"));
     a->state = state_of(text(o, "st"));
+    a->codex = strcmp(text(o, "app"), "codex") == 0;
     a->at = epoch(o, "at");
     int v = whole(o, "v");
     a->busy = (uint8_t)(v < 0 ? 0 : v > 9 ? 9 : v);
@@ -136,6 +144,7 @@ static void read_agent(const cJSON *o, link_agent_t *a) {
 static void take_hello(const cJSON *m) {
     s_hub.can_type = yes(m, "type");
     s_hub.can_ask = yes(m, "ai");
+    s_hub.can_act = whole(m, "v") >= 2;
     uint32_t e = epoch(m, "epoch");
     if (e > 1700000000u) {
         int64_t off = (int64_t)e - (int64_t)time(NULL);
@@ -234,6 +243,78 @@ static void take_stats(const cJSON *m) {
     s_hub.stat_count++;
 }
 
+static uint8_t curve(const cJSON *m, const char *key, uint8_t *out, size_t cap) {
+    const char *data = text(m, key);
+    size_t n = 0;
+    if (!data[0] || mbedtls_base64_decode(out, cap, &n, (const unsigned char *)data, strlen(data)) != 0) return 0;
+    for (size_t i = 0; i < n; i++) if (out[i] > 100) out[i] = 100;
+    return n < 2 ? 0 : (uint8_t)n;
+}
+
+static int hundredths(const cJSON *o, const char *key) {
+    double v = number(o, key) * 100;
+    return v > -1e8 && v < 1e8 ? (int)(v < 0 ? v - 0.5 : v + 0.5) : 0;
+}
+
+static void take_market(const cJSON *m) {
+    static const char *const STATES[] = { "", "net", "key", "refused", "off" };
+    if (!s_hub.quote) return;
+    link_market_t *k = &s_hub.market;
+    const char *st = text(m, "st");
+    k->tab = whole(m, "tab");
+    k->state = MARKET_OLD;
+    for (int i = 0; i < 5; i++) if (strcmp(st, STATES[i]) == 0) k->state = MARKET_OK + i;
+    k->has = yes(m, "has");
+    int n = whole(m, "n"), at = whole(m, "i");
+    k->count = n < 0 ? 0 : n > MARKET_ROWS ? MARKET_ROWS : n;
+    ui_utf8_copy(k->at, sizeof(k->at), text(m, "at"));
+    ui_utf8_copy(k->sum, sizeof(k->sum), text(m, "sum"));
+    ui_utf8_copy(k->gain, sizeof(k->gain), text(m, "g"));
+    k->change = hundredths(m, "c");
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(m, "r")) {
+        if (at < 0 || at >= k->count) break;
+        link_quote_t *q = &s_hub.quote[at++];
+        uint32_t key = epoch(it, "k");
+        int change = hundredths(it, "c");
+        if (q->key != key) memset(q, 0, sizeof(*q));
+        else if (strcmp(q->price, text(it, "p")) != 0 && change != q->change) {
+            q->moved = change < q->change ? -1 : 1;
+            q->moved_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        }
+        q->key = key;
+        q->change = change;
+        q->closed = yes(it, "z");
+        ui_utf8_copy(q->name, sizeof(q->name), text(it, "n"));
+        ui_utf8_copy(q->note, sizeof(q->note), text(it, "s"));
+        ui_utf8_copy(q->price, sizeof(q->price), text(it, "p"));
+        q->points = curve(it, "l", q->spark, sizeof(q->spark));
+    }
+    if (at >= k->count) s_hub.markets++;                  // the last part of the list
+}
+
+static void take_quote(const cJSON *m) {
+    link_quote1_t *q = s_hub.quote1;
+    if (!q) return;
+    memset(q, 0, sizeof(*q));
+    q->key = epoch(m, "k");
+    q->change = hundredths(m, "c");
+    q->mark = whole(m, "m");
+    q->closed = yes(m, "z");
+    ui_utf8_copy(q->name, sizeof(q->name), text(m, "n"));
+    ui_utf8_copy(q->price, sizeof(q->price), text(m, "p"));
+    ui_utf8_copy(q->gain, sizeof(q->gain), text(m, "g"));
+    ui_utf8_copy(q->from, sizeof(q->from), text(m, "from"));
+    ui_utf8_copy(q->to, sizeof(q->to), text(m, "to"));
+    const cJSON *facts = cJSON_GetObjectItemCaseSensitive(m, "f");
+    for (int i = 0; i < 3; i++) {
+        const cJSON *f = cJSON_GetArrayItem(facts, i);
+        ui_utf8_copy(q->fact[i], sizeof(q->fact[i]), cJSON_IsString(f) ? f->valuestring : "");
+    }
+    q->points = curve(m, "l", q->line, sizeof(q->line));
+    s_hub.markets++;
+}
+
 static void take_detail(const cJSON *m) {
     link_detail_t *d = &s_hub.detail;
     const char *kind = text(m, "k"), *words = text(m, "text");
@@ -244,6 +325,14 @@ static void take_detail(const cJSON *m) {
     d->reply = !d->n ? REPLY_NONE : strcmp(kind, "may") == 0 ? REPLY_MAY : strcmp(kind, "pick") == 0 ? REPLY_PICK : REPLY_SAY;
     d->too_long = yes(m, "long");
     if (d->reply == REPLY_MAY && strcmp(d->text, words) != 0) { d->reply = REPLY_SAY; d->too_long = true; }
+    ui_utf8_copy(d->folder, sizeof(d->folder), text(m, "dir"));
+    ui_utf8_copy(d->step, sizeof(d->step), text(m, "do"));
+    ui_utf8_copy(d->on, sizeof(d->on), text(m, "on"));
+    d->steps = whole(m, "i");
+    const char *can = text(m, "can");
+    d->can_read = strchr(can, 'r');
+    d->can_show = strchr(can, 'w');
+    d->can_stop = strchr(can, 'x');
     d->options = 0;
     const cJSON *it;
     cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(m, "o")) {
@@ -306,6 +395,43 @@ static void take_order(const cJSON *m) {
     snprintf(o->lang, sizeof(o->lang), "%s", text(m, "lang"));
     if (strlen(text(m, "spec")) < sizeof(o->spec)) strcpy(o->spec, text(m, "spec"));
     s_hub.orders++;
+}
+
+static void tell_key(int n) {
+    uint8_t point[SSH_POINT];
+    char b64[92] = "";
+    size_t len = 0;
+    if (ssh_key_point(point)) (void)mbedtls_base64_encode((unsigned char *)b64, sizeof(b64), &len, point, sizeof(point));
+    (void)post("{\"t\":\"key\",\"n\":%d,\"d\":\"%s\"}", n, b64);
+}
+
+static void refuse(int n, const char *why) { (void)post("{\"t\":\"sig\",\"n\":%d,\"err\":\"%s\"}", n, why); }
+
+static void take_sign(const cJSON *m) {
+    enum { MOST = 900 };
+    const char *data = text(m, "d");
+    int n = whole(m, "n");
+    link_sign_t *s = &s_hub.sign;
+    if (yes(m, "off")) {
+        if (s->n == n) { s->n = 0; s_hub.signs++; }
+        return;
+    }
+    uint8_t point[SSH_POINT], *raw = malloc(MOST);
+    size_t len = 0;
+    ssh_ask_t ask;
+    if (!raw) refuse(n, "memory");
+    else if (n <= 0 || mbedtls_base64_decode(raw, MOST, &len, (const unsigned char *)data, strlen(data)) != 0) refuse(n, "data");
+    else if (!ssh_key_point(point)) refuse(n, "nokey");
+    else if (ssh_ask_read(raw, len, point, &ask) == SSH_UNKNOWN) refuse(n, "unknown");
+    else {
+        s->ask = ask;
+        kb_sha256_bytes(raw, len, s->hash);
+        ui_utf8_copy(s->host, sizeof(s->host), text(m, "host"));
+        ui_utf8_copy(s->by, sizeof(s->by), text(m, "by"));
+        s->n = n;
+        s_hub.signs++;
+    }
+    free(raw);
 }
 
 // ---------- sound in store ----------
@@ -432,6 +558,10 @@ static void take(const cJSON *m) {
     else if (strcmp(t, "speed") == 0) take_speed(m);
     else if (strcmp(t, "clip") == 0) take_clip(m);
     else if (strcmp(t, "stats") == 0) take_stats(m);
+    else if (strcmp(t, "mkt") == 0) take_market(m);
+    else if (strcmp(t, "mkt1") == 0) take_quote(m);
+    else if (strcmp(t, "sign") == 0) take_sign(m);
+    else if (strcmp(t, "key") == 0) tell_key(whole(m, "n"));
     else if (strcmp(t, "agent") == 0) {
         take_detail(m);
     } else if (strcmp(t, "said") == 0) {
@@ -441,7 +571,7 @@ static void take(const cJSON *m) {
     } else if (strcmp(t, "ask") == 0) {
         take_order(m);
     } else if (strcmp(t, "did") == 0) {
-        bool reply = strcmp(text(m, "a"), "reply") == 0;
+        bool reply = strcmp(text(m, "a"), "reply") == 0 || strcmp(text(m, "a"), "act") == 0;
         *(reply ? &s_hub.replied_ok : &s_hub.did_ok) = yes(m, "ok");
         (*(reply ? &s_hub.replies : &s_hub.dids))++;
     }
@@ -455,6 +585,7 @@ static void forget_hub(void) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_hub.agents = s_hub.working = 0;
     s_hub.has_today = s_hub.can_type = s_hub.can_ask = false;
+    if (s_hub.sign.n) { s_hub.sign.n = 0; s_hub.signs++; }
     xSemaphoreGive(s_lock);
 }
 
@@ -767,7 +898,7 @@ static void step_usb(void) {
 // A radio that sleeps between the router's beacons saves battery, but hears everything 50 to 200 ms late.
 static void step_radio(bool wifi) {
     static bool awake;
-    bool want = wifi && s_net.fd >= 0 && (s_mic.r.open || s_voice.r.open || ms() - s_used_ms < AWAKE_MS);
+    bool want = wifi && (senses_watching() || (s_net.fd >= 0 && (s_mic.r.open || s_voice.r.open || ms() - s_used_ms < AWAKE_MS)));
     if (!wifi) awake = false;
     else if (want != awake && esp_wifi_set_ps(want ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM) == ESP_OK) awake = want;
 }
@@ -820,6 +951,7 @@ void link_usb_message(const cJSON *msg) {
 int link_kind(void) { return s_usb_ready ? LINK_USB : s_wifi_ready ? LINK_WIFI : LINK_NONE; }
 bool link_can_type(void) { return s_hub.can_type; }
 bool link_can_ask(void) { return s_hub.can_ask; }
+bool link_can_act(void) { return s_hub.can_act; }
 void link_forget_pairing_cache(void) { s_token_changed = true; }
 
 bool link_paired(void) { return s_token[0] != '\0'; }
@@ -871,6 +1003,62 @@ uint32_t link_speed(link_speed_t *out)   { COPY_OUT(s_hub.speed, s_hub.speeds); 
 uint32_t link_clip(link_clip_t *out)     { COPY_OUT(s_hub.clip, s_hub.clips); }
 uint32_t link_stats(link_stats_t *out)   { COPY_OUT(s_hub.stats, s_hub.stat_count); }
 
+void link_market_close(void) {
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_hub.quote) memset(s_hub.quote, 0, MARKET_ROWS * sizeof(*s_hub.quote));      // what somebody owns does not stay behind
+    if (s_hub.quote1) memset(s_hub.quote1, 0, sizeof(*s_hub.quote1));
+    free(s_hub.quote);
+    free(s_hub.quote1);
+    s_hub.quote = NULL;
+    s_hub.quote1 = NULL;
+    memset(&s_hub.market, 0, sizeof(s_hub.market));
+    xSemaphoreGive(s_lock);
+}
+
+void link_market_open(void) {
+    if (!s_lock) return;
+    link_market_close();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_hub.quote = calloc(MARKET_ROWS, sizeof(*s_hub.quote));
+    s_hub.quote1 = calloc(1, sizeof(*s_hub.quote1));
+    xSemaphoreGive(s_lock);
+}
+
+bool link_market_ask(int tab, uint32_t key) {
+    return post("{\"t\":\"mkt\",\"tab\":%d,\"k\":%u,\"l\":\"%s\"}", tab, (unsigned)key, ui_lang() == UI_LANG_ZH ? "zh" : "en");
+}
+
+uint32_t link_market(link_market_t *out) { COPY_OUT(s_hub.market, s_hub.markets); }
+
+bool link_quote(int row, link_quote_t *out) {
+    if (!s_lock) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = s_hub.quote && row >= 0 && row < s_hub.market.count;
+    if (ok) *out = s_hub.quote[row];
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+int link_quote_row(uint32_t key) {
+    int at = -1;
+    if (!s_lock) return at;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; s_hub.quote && at < 0 && i < s_hub.market.count; i++) if (s_hub.quote[i].key == key) at = i;
+    xSemaphoreGive(s_lock);
+    return at;
+}
+
+bool link_quote1(link_quote1_t *out) {
+    if (!s_lock) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = s_hub.quote1 && s_hub.quote1->key;
+    if (ok) *out = *s_hub.quote1;
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+uint32_t link_sign(link_sign_t *out)     { COPY_OUT(s_hub.sign, s_hub.signs); }
 uint32_t link_eye(link_eye_t *out)       { COPY_OUT(s_hub.eye, s_hub.eyes); }
 
 bool link_eye_row(int y, uint8_t row[15]) {
@@ -896,11 +1084,35 @@ void link_clip_forget(void) {
     xSemaphoreGive(s_lock);
 }
 
+bool link_signed(int n, const uint8_t sig[64]) {
+    char b64[92] = "";
+    size_t len = 0;
+    if (!sig) return post("{\"t\":\"sig\",\"n\":%d,\"err\":\"no\"}", n);
+    (void)mbedtls_base64_encode((unsigned char *)b64, sizeof(b64), &len, sig, 64);
+    return post("{\"t\":\"sig\",\"n\":%d,\"s\":\"%s\"}", n, b64);
+}
+
+bool link_tell_key(void) {
+    if (link_kind() == LINK_NONE) return false;
+    tell_key(0);
+    return true;
+}
+
+bool link_tell_guard(const char *what) { return post("{\"t\":\"guard\",\"k\":\"%s\"}", what); }
+
 bool link_tool(const char *tool) { return post("{\"t\":\"tool\",\"a\":\"%s\"}", tool); }
 
-bool link_ask_detail(const char *id) {
-    for (const char *p = id; *p; p++) if (!strchr("0123456789abcdefghijklmnopqrstuvwxyz", *p)) return false;
-    return id[0] && post("{\"t\":\"get\",\"id\":\"%s\"}", id);
+static bool is_id(const char *id) { return id[0] && strspn(id, "0123456789abcdefghijklmnopqrstuvwxyz") == strlen(id); }
+
+bool link_ask_detail(const char *id, bool peek) { return is_id(id) && post("{\"t\":\"get\",\"id\":\"%s\"%s}", id, peek ? ",\"peek\":true" : ""); }
+void link_detail_done(void) { if (s_hub.can_act) (void)post("{\"t\":\"get\",\"id\":\"\"}"); }
+
+bool link_act(const char *id, int act) {
+    static const char *const name[] = { "read", "show", "stop" };
+    if (act == ACT_READ) link_voice_stop();
+    if (!is_id(id) || !post("{\"t\":\"act\",\"id\":\"%s\",\"a\":\"%s\"}", id, name[act])) return false;
+    if (act == ACT_READ) s_voice.wanted = true;
+    return true;
 }
 
 bool link_mac_action(const char *action) { return post("{\"t\":\"do\",\"a\":\"%s\"}", action); }
@@ -911,6 +1123,7 @@ bool link_may(int question, bool ok, bool shown) {
 
 bool link_reply(int question, int choice) { return post("{\"t\":\"reply\",\"n\":%d,\"i\":%d}", question, choice); }
 bool link_reply_spoken(int question) { return post("{\"t\":\"reply\",\"n\":%d}", question); }
+bool link_reply_words(int question, const char *words) { return post("{\"t\":\"reply\",\"n\":%d,\"s\":\"%s\"}", question, words); }
 
 bool link_answer(int order, bool ok, const char *err, cJSON *names) {
     char *list = names ? cJSON_PrintUnformatted(names) : NULL;

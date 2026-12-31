@@ -43,7 +43,7 @@ def build():
     objs.mkdir(parents=True, exist_ok=True)
     jobs = [(s, objs / ("lv_" + str(s.relative_to(LV)).replace("/", "_") + ".o"), ["-w"]) for s in (LV / "src").rglob("*.c")]
     mine = [s for s in (ROOT / "main/ui").rglob("*.c") if s.name not in ("ui_kit.c", "assistant.c")]
-    mine += [ROOT / "main/core" / n for n in ("totp.c", "hid_defs.c", "crypto_hash.c", "rec_fmt.c", "spectrum.c")] + [HERE / "sim.c"]
+    mine += [ROOT / "main/core" / n for n in ("totp.c", "hid_defs.c", "crypto_hash.c", "rec_fmt.c", "spectrum.c", "ssh_ask.c", "wake_time.c", "batt_log.c", "sonar.c")] + [HERE / "sim.c"]
     jobs += [(s, objs / (s.stem + ".o"), ["-Wall", "-Wno-#warnings", "-Wno-#pragma-messages", "-fsanitize=address,undefined"]) for s in mine]
     with ThreadPoolExecutor() as pool:
         list(pool.map(compile_one, jobs))

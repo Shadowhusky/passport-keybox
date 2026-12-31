@@ -5,9 +5,10 @@ static int64_t s_epoch;
 #define SIM_WEB
 #include <emscripten.h>
 #include "sim.c"
+#include "wake_time.h"
 
 static uint8_t s_rgba[SCREEN_W * SCREEN_H * 4];
-static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_busy_ms, s_asleep;
+static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_busy_ms, s_asleep, s_visit_ms, s_rush;
 
 int audio_kit_beep(int f, int d) { printf("  beep %d %d\n", f, d); s_busy_ms = d; return 1; }
 int audio_kit_chime(int k) { printf("  chime %d\n", k); s_busy_ms = 300; return 1; }
@@ -35,6 +36,10 @@ EMSCRIPTEN_KEEPALIVE uint8_t *web_init(int lang, double epoch, int tz_min) {
 // Radios, network answers and restarts take a moment here, as they do on the badge.
 static void world(int ms) {
     if (s_busy_ms > 0) s_busy_ms -= ms;
+    if (g_ui.page != PG_GUARD) s_visit_ms = 0;
+    if (s_visit_ms > 0) s_visit_ms -= ms;
+    s_stir = s_visit_ms > 0 && s_visit_ms < 900 ? 70 : 0;            // somebody walks by
+    if (s_rush && g_ui.page == PG_WAKE && alarm_due_s()) s_us += (int64_t)ms * 14000;                         // five minutes of sunrise in 20 seconds
     if (s_last_request == KB_REQ_REBOOT || s_last_request == KB_REQ_BOOT_STOCK) { ui_boot_screen(); s_boot_ms = 1500; }
     if (s_last_request == KB_REQ_DEEP_SLEEP) s_asleep = 1;
     if (s_last_request == KB_REQ_TO_WIFI || s_last_request == KB_REQ_AP_WIZARD) s_link = 0;
@@ -88,7 +93,7 @@ EMSCRIPTEN_KEEPALIVE void web_key(int kind, int btn) {
 }
 EMSCRIPTEN_KEEPALIVE void web_open(int page, int param) {
     ui_boot_done();
-    s_boot_ms = s_asleep = s_job = s_job_ms = s_scene = s_talk_end = s_offer = s_then = s_spoken = 0;
+    s_visit_ms = s_rush = s_quiet = s_boot_ms = s_asleep = s_job = s_job_ms = s_scene = s_talk_end = s_offer = s_then = s_spoken = 0;
     g_ui.toast[0] = 0;
     ui_go_home();
     if (page == PG_HOME) g_ui.sel = param;
@@ -109,6 +114,23 @@ EMSCRIPTEN_KEEPALIVE void web_answer(int offer) {
     link_agents(a, c);
     ui_open_from_item(PG_AGENT, (int)agent_key(a[0].id));
 }
+EMSCRIPTEN_KEEPALIVE void web_sign(void) {
+    web_open(PG_HOME, 0);
+    s_has_ssh = 1;
+    sim_sign(SSH_LOGIN, "git", "github.com", "git push, Claude Code");
+}
+EMSCRIPTEN_KEEPALIVE void web_guard(void) {
+    web_open(PG_GUARD, 1);
+    s_quiet = 1;
+    for (int i = 0; i < 100; i++) run(200);                          // it has been watching for a while
+    s_visit_ms = 3500;
+}
+EMSCRIPTEN_KEEPALIVE void web_sunrise(void) {
+    web_open(PG_HOME, 0);
+    alarm_set((int)((time(NULL) / 60 + s_tz + 5) % 1440) | WAKE_ONCE << 11 | 1 << 13);
+    s_rush = 1;
+    g_ui.last_activity_ms = (uint32_t)(s_us / 1000) - 61000u;          // it does not disturb anybody at work
+}
 EMSCRIPTEN_KEEPALIVE void web_lang(int lang) { ui_set_lang(lang); }
 EMSCRIPTEN_KEEPALIVE void web_radio(int wifi) {
     s_radio = wifi ? KB_RADIO_WIFI : KB_RADIO_BT;
@@ -120,4 +142,4 @@ EMSCRIPTEN_KEEPALIVE int web_lang_now(void) { return s_lang_v; }
 EMSCRIPTEN_KEEPALIVE void web_ai(int on) { s_ai = on; }
 EMSCRIPTEN_KEEPALIVE void web_ask(char *line) { sim_ask(line); }
 EMSCRIPTEN_KEEPALIVE void web_eye(int kind, int x, int y) { sim_eye(kind, x, y); }
-EMSCRIPTEN_KEEPALIVE int web_sel(void) { return g_ui.sel; }
+EMSCRIPTEN_KEEPALIVE int web_sel(void) { return home_face(g_ui.sel) == FACE_NONE ? 3 : home_face(g_ui.sel); }

@@ -26,7 +26,7 @@ UiState g_ui = { .page = PG_HOME, .dirty = true };
 
 static int s_lang = -1;
 static volatile bool s_lang_changed;   // set from the serial task as well
-static bool s_dimmed;
+static bool s_dimmed, s_dark;
 static int s_top;                    // first visible row
 static int s_bar, s_slid;            // where the white bar and the list are now, in pixels of the list
 static bool s_fresh;                 // a new page: nothing glides
@@ -51,7 +51,7 @@ void ui_set_lang(int lang) {
 }
 
 static bool is_menu(int pg) { return pg >= PG_HOME && pg <= PG_MENU_LAST; }
-static bool is_live(int pg) { return keys_live_owns(pg) || radio_live_owns(pg) || lab_live_owns(pg) || face_live_owns(pg) || tool_live_owns(pg); }
+static bool is_live(int pg) { return keys_live_owns(pg) || radio_live_owns(pg) || lab_live_owns(pg) || face_live_owns(pg) || tool_live_owns(pg) || ssh_live_owns(pg) || senses_live_owns(pg); }
 
 static const char *menu_title(int pg) {
     switch (pg) {
@@ -67,6 +67,7 @@ static const char *menu_title(int pg) {
         case PG_LAB_MENU:   return T("Tools", "工具");
         case PG_GAMES_MENU: return T("Games", "游戏");
         case PG_SETTINGS:   return T("Settings", "设置");
+        case PG_HOME_PAGES: return T("Home pages", "主屏页面");
         case PG_WIFI_SCAN:  return T("Networks", "附近网络");
         case PG_MAC_BRIDGE: return T("Mac keys", "Mac 按钮");
         case PG_AGENTS:     return T("Agents", "Agent");
@@ -148,7 +149,8 @@ static bool draw_list(uint32_t now) {
         ui_rect(231, LIST_TOP + 6, 4, track, C_PANEL2, 0);
         ui_rect(231, LIST_TOP + 6 + (track - thumb) * s_slid / (max_top * ROW_H), 4, thumb, C_TEXT, 0);
     }
-    ui_legend_list();
+    if (g_ui.page == PG_HOME_PAGES) ui_legend_row(T("Move", "选择"), T("On/off", "开关"));
+    else ui_legend_list();
     ui_end();
     return moving;
 }
@@ -163,7 +165,10 @@ static void draw_menu(uint32_t now) {
     s_last_draw_ms = now;
     g_ui.dirty = false;
     if (g_ui.page == PG_HOME) { scrolling = false; faces_draw_home(awake_ms); }
-    else scrolling = draw_list(now);
+    else if (g_ui.page == PG_AGENTS && g_ui.item_count && g_ui.items[0].arg == PG_AGENT) {
+        scrolling = faces_draw_agents(s_sel_since_ms, now, s_fresh);
+        s_fresh = false;
+    } else scrolling = draw_list(now);
 }
 
 bool ui_is_dimmed(void) { return s_dimmed; }
@@ -177,7 +182,10 @@ static void leave_current(void) {
     else if (lab_live_owns(pg)) lab_live_leave();
     else if (face_live_owns(pg)) face_live_leave();
     else if (tool_live_owns(pg)) tool_live_leave();
+    else if (ssh_live_owns(pg)) ssh_live_leave();
+    else if (senses_live_owns(pg)) senses_live_leave();
     else if (pg == PG_HOME) faces_leave_home();
+    else if (pg == PG_AGENTS) link_detail_done();
 }
 
 static void go(int page, int param, int sel, bool push_history) {
@@ -218,6 +226,8 @@ static void go(int page, int param, int sel, bool push_history) {
     else if (lab_live_owns(page)) lab_live_enter(page, param);
     else if (face_live_owns(page)) face_live_enter(page, param);
     else if (tool_live_owns(page)) tool_live_enter(page, param);
+    else if (ssh_live_owns(page)) ssh_live_enter(page, param);
+    else if (senses_live_owns(page)) senses_live_enter(page, param);
     else ui_recount_items();
 }
 
@@ -249,8 +259,15 @@ void ui_wake(void) {
     g_ui.last_activity_ms = uim_now_ms();
     if (!s_dimmed) return;
     bsp_display_backlight((uint8_t)store_brightness());
-    s_dimmed = false;
+    s_dimmed = s_dark = false;
 }
+
+void ui_start_dark(void) {
+    bsp_display_backlight(0);
+    s_dimmed = s_dark = true;
+}
+
+bool ui_is_dark(void) { return s_dark; }
 
 static void check_auto_dim(uint32_t now) {
     if (s_dimmed) return;
@@ -313,7 +330,12 @@ void ui_tick(uint32_t now_ms) {
     uint32_t now = uim_now_ms();
     check_auto_dim(now);
     lab_background_tick(now);
-    faces_background_tick(now);
+    senses_background_tick(now);
+    market_rest(now);
+    if (!s_dark) {
+        ssh_background_tick(now);
+        faces_background_tick(now);
+    }
     announce_network_result(now);
     announce_mac_result(now);
     announce_wifi_trouble(now);
@@ -333,6 +355,8 @@ void ui_tick(uint32_t now_ms) {
         else if (radio_live_owns(g_ui.page)) radio_live_tick(now);
         else if (face_live_owns(g_ui.page)) face_live_tick(now);
         else if (tool_live_owns(g_ui.page)) tool_live_tick(now);
+        else if (ssh_live_owns(g_ui.page)) ssh_live_tick(now);
+        else if (senses_live_owns(g_ui.page)) senses_live_tick(now);
         else lab_live_tick(now);
         return;
     }
@@ -366,7 +390,8 @@ void ui_handle_action(int kind, int btn) {
 
     if (kind == KB_ACT_LONG && btn == KB_BTN_OK) {
         if (g_ui.page == PG_TALK && face_live_talk_on()) return;
-        if (g_ui.page == PG_AGENT && face_live_reply()) return;
+        if (g_ui.page == PG_AGENT && (face_live_back() || face_live_reply())) return;
+        if (g_ui.page == PG_MARKET && market_back()) return;
         if (speak) ui_open_from_item(PG_TALK, faces_talk_flags());
         else ui_go_back();
         return;
@@ -376,6 +401,8 @@ void ui_handle_action(int kind, int btn) {
         else if (radio_live_owns(g_ui.page)) radio_live_key(kind, btn);
         else if (face_live_owns(g_ui.page)) face_live_key(kind, btn);
         else if (tool_live_owns(g_ui.page)) tool_live_key(kind, btn);
+        else if (ssh_live_owns(g_ui.page)) ssh_live_key(kind, btn);
+        else if (senses_live_owns(g_ui.page)) senses_live_key(kind, btn);
         else lab_live_key(kind, btn);
         return;
     }
@@ -387,9 +414,9 @@ void ui_handle_action(int kind, int btn) {
         if (kind == KB_ACT_TAP) {
             g_ui.sel = (g_ui.sel + dir + n) % n;
         } else if (g_ui.page == PG_HOME) {   // holding jumps between the first face and the menu
-            g_ui.sel = g_ui.sel < HOME_FACES && dir > 0 ? HOME_FACES : 0;
+            g_ui.sel = g_ui.sel < home_faces() && dir > 0 ? home_faces() : 0;
         } else {                         // holding jumps a screenful
-            g_ui.sel += dir * ROWS;
+            g_ui.sel += dir * (g_ui.page == PG_AGENTS ? 4 : ROWS);
             if (g_ui.sel < 0) g_ui.sel = 0;
             if (g_ui.sel >= n) g_ui.sel = n - 1;
         }

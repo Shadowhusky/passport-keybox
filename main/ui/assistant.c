@@ -95,6 +95,7 @@ void assistant_tick(uint32_t now) {
     if (strcmp(o.what, "press") == 0) err = press(&o, now);
     else if (strcmp(o.what, "set") == 0) settings(&o);
     else if (strcmp(o.what, "timer") == 0 && o.i > 0 && o.i < 86400) lab_timer_start(o.i);
+    else if (strcmp(o.what, "alarm") == 0 && o.i >= 0) err = alarm_set(o.i) ? "" : "the badge does not know the time";
     else err = "unknown";
     if (err) (void)link_answer(o.n, !err[0], err, NULL);
 }

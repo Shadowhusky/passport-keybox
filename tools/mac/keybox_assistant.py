@@ -38,6 +38,7 @@ PAGES = {
     "wake_pc": 9, "password_generator": 40, "remote": 7, "media_remote": 32, "slides_remote": 33, "mouse_remote": 34,
     "mac_buttons": 15, "wifi": 8, "nearby_networks": 14, "share_wifi_code": 57, "phone_setup": 51, "bluetooth": 10,
     "channel_meter": 35, "tools": 11, "speed_test": 56, "clipboard_code": 58, "mac_status": 59, "timer": 37, "torch": 43,
+    "alarm": 60, "guard_dog": 62, "sonar_distance": 66, "badge_vitals": 63, "ssh_key": 64, "investments_and_market_prices": 67,
     "extras": 18, "scoreboard": 39, "sound_spectrum": 46, "synth": 44, "morse": 45, "games": 12, "snake": 41, "sky_runner": 42,
     "settings": 13, "brightness": 38, "time_zone": 49, "home": 0,
 }
@@ -132,6 +133,8 @@ TOOLS = [
          {"id": text("From coding_agents or start_coding"), "words": text("What the owner wants to tell it, with what it needs to know")}),
     tool("open_badge_page", "Opens a page on the badge's screen. speed_test starts at once.", {"page": {"type": "string", "enum": list(PAGES)}}),
     tool("start_timer", "Starts a countdown on the badge. It rings when the time is up.", {"seconds": {"type": "integer"}}),
+    tool("set_alarm", "Sets or turns off the badge's one alarm clock. It wakes with a sunrise on the screen and a tune.",
+         {"time": text("24-hour clock, such as 07:30"), "repeat": {"type": "string", "enum": ["once", "daily", "weekdays"]}, "on": {"type": "boolean"}}),
     tool("show_secret", "Opens one saved login code (2FA) or login on the badge. The owner sees it there and presses OK to have it typed.",
          {"kind": {"type": "string", "enum": ["login_code", "password"]}, "name": text("The account, such as GitHub")}),
     tool("press_saved_button", "Presses something the owner saved on the badge: an HTTP key (lamp, door, scene), a computer to wake, or a named shortcut.",
@@ -156,11 +159,12 @@ TOOLS = [
 
 
 TELLS = {"coding_agents", "think_harder"}        # its result is the answer, so the owner has to hear it, whatever `then` says
-ENDS = {"open_badge_page", "start_timer", "show_secret"}     # nothing is left to do after these, even without `then`
+ENDS = {"open_badge_page", "start_timer", "set_alarm", "show_secret"}     # nothing is left to do after these, even without `then`
 STEPS = {
     "think_harder": ("Thinking harder", "换个更强的脑子"), "start_coding": ("Handing it to Claude Code", "正在交给 Claude Code"), "tell_agent": ("Telling the agent", "正在转告 Agent"),
     "ask_owner": ("Asking you", "正在问你"), "look_at_display": ("Looking at the screen", "正在看屏幕"), "point_out": ("Showing where it is", "正在标出位置"),
     "open_badge_page": ("Opening the page", "正在打开页面"), "start_timer": ("Starting the timer", "正在开始倒计时"),
+    "set_alarm": ("Setting the alarm", "正在设闹钟"),
     "show_secret": ("Looking for the account", "正在找这个账号"), "press_saved_button": ("Pressing it", "正在按下"),
     "press_keys": ("Pressing the keys", "正在按键"), "type_text": ("Typing", "正在输入"), "mac_control": ("Controlling the Mac", "正在操作 Mac"),
     "save_note": ("Saving the note", "正在记下"), "coding_agents": ("Looking at the agents", "正在看各个 Agent"),
@@ -536,6 +540,14 @@ class Assistant:
             return "Between 1 second and 24 hours.", False
         output, is_good = self.hub.badge_do({"a": "timer", "i": seconds})
         return self._go(PAGES["timer"]) if is_good else (output, False)
+
+    def _set_alarm(self, given: dict) -> tuple[str, bool]:
+        time = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", given["time"].strip())
+        if not time:
+            return "The time must look like 07:30.", False
+        packed = int(time[1]) * 60 + int(time[2]) | ["once", "daily", "weekdays"].index(given["repeat"]) << 11 | bool(given["on"]) << 13
+        output, is_good = self.hub.badge_do({"a": "alarm", "i": packed})
+        return self._go(PAGES["alarm"]) if is_good else (output, False)
 
     def _slot(self, kind: str, name: str) -> tuple[int | None, str]:
         names = self.hub.badge_names(kind)

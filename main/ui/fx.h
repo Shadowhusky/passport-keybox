@@ -26,11 +26,13 @@ void fx_line(int x0, int y0, int x1, int y1, int c);
 int  fx_sprite(int id, uint32_t ms, int bottom);     // stands on the line `bottom`; returns the row where it starts
 // A husky on a line, still but for its eyes.  value: at work the steps typed so far, out of quota what is left to wait, 0..1000.
 void fx_dog(int id, uint32_t ms, int bottom, int value);
-void fx_sphere(int cx, int cy, int r, uint32_t ms, const int band[10]);           // band: 0..100
-// A voice as a landscape: the newest sound is the line in front, older ones walk away behind it.  rows <= FX_RIDGES.
-enum { FX_RIDGES = 15, FX_BANDS = 32 };
-void fx_ridges_start(void);
-void fx_ridges(int base, int rows, int high, uint32_t ms, const uint8_t level[FX_BANDS]);     // level: 0..100
+// A voice as silk: four ribbons on one thread, each moved by its own part of the sound. In real shades and at the full
+// resolution of the screen, so it takes the place of the canvas until the next fx_clear(): nothing else fits beside it.
+enum { FX_BANDS = 32 };
+enum { FX_HEARS, FX_THINKS, FX_RESTS };              // follows `level`; a slow braid; a thread that hardly moves
+void fx_wave_start(void);
+void fx_wave(int cy, int high, uint32_t ms, const uint8_t level[FX_BANDS], int mood);    // screen rows; high: up and down from cy, at most 96
+bool fx_wave_rows(int *y0, int *y1);                 // the rows it covers; false without a wave
 void fx_globe(int cx, int cy, int r, int lon, uint32_t utc, bool marked, int city_lat, int city_lon, uint32_t ms);   // degrees
 void fx_rain(int x, int y, int w, int h, uint32_t ms, bool snow);
 void fx_glass(int cx, int y, int h, int left, uint32_t ms, bool running);         // left: 0..1000

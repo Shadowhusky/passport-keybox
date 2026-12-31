@@ -1,0 +1,55 @@
+mac 1
+radio 2 1
+sleep 60
+open 60 0
+tap 0
+tap 2
+tap 2
+tap 0
+tap 0
+wait 400
+shot a-set
+hold 2
+face 0
+state
+later 3500
+later 240
+wait 2000
+state
+shot b-1dawn
+later 90
+wait 300
+shot b-2red
+later 80
+wait 300
+shot b-3gold
+later 50
+wait 300
+shot b-4day
+later 60
+wait 3000
+shot c-rings
+state
+tap 0
+wait 2500
+shot c-snooze
+state
+later 545
+wait 1500
+shot c-again
+hold 2
+wait 500
+state
+open 11 0
+shot d-tools
+later 80000
+later 6120
+state
+wait 60000
+later 10
+state
+shot e-tomorrow
+hold 2
+state
+later 300
+state

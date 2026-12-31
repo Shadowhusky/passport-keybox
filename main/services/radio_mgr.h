@@ -24,6 +24,7 @@ esp_err_t radio_all_off(void);           // stops Wi-Fi and BLE stacks for max l
 esp_err_t radio_wifi_start_sta(bool connect_saved);  // start Wi-Fi STA; start_scan can be called right after
 esp_err_t radio_wifi_start_ap_wizard(void);          // APSTA "KeyBox-Setup" captive portal + STA scanning helper
 esp_err_t radio_wifi_stop(void);
+void radio_wifi_sense(bool on);                      // channel state costs 7 KB. It works only in the first Wi-Fi start after a restart: call this before
 
 esp_err_t radio_wifi_scan_start(void);               // non-blocking
 
