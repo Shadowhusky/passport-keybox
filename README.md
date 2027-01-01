@@ -17,7 +17,7 @@ You start three coding agents, go make coffee, and one of them has been waiting 
 
 KeyBox puts them on the badge around your neck. It chimes when one needs an answer. While it hangs there, it also types your 2FA codes, listens to what you want done on your Mac, and knows when it will rain.
 
-<a href="https://shadowhusky.github.io/passport-keybox/#film"><img src="docs/images/film.en.webp" alt="Watch the 39 second film" width="100%"></a>
+<a href="https://shadowhusky.github.io/passport-keybox/#film"><img src="docs/images/film.en.webp" alt="Watch the 33 second film" width="100%"></a>
 
 ## What it does
 
@@ -29,7 +29,7 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
 
 - **Watches your agents.** Claude Code and Codex: who works, for how long, who waits for you.
 - **Answers them too.** Allow a command, pick an option, or hold OK and say it. No walk back to the desk.
-- **Does what you say.** Hold OK and talk. It works on your Mac by itself, and gives coding jobs to Claude Code. Only dangerous steps need your OK on the badge.
+- **Does what you say.** Hold OK and talk. It works on your Mac by itself, gives coding jobs to Claude Code, and can use everything on the badge: ask for a stock price, a timer or the lights. Only dangerous steps need your OK on the badge.
 - **Holds your SSH key.** `git push` waits until you press OK on the badge, whoever typed it: you or an agent.
 - **Types your codes.** 2FA and passwords go straight into any computer over Bluetooth. Import from Google Authenticator.
 

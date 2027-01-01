@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Film
-        run: gh release download v3.1.0 -p 'keybox-*.mp4' -D docs/explainer/film
+        run: gh release download v3.7.0 -p 'keybox-*.mp4' -D docs/explainer/film
         env: { GH_TOKEN: "${{ github.token }}" }
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
