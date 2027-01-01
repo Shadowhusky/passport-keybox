@@ -84,6 +84,13 @@ UP and DOWN flip through the pages, then the menu. You choose the pages: **Setti
   - When a request is hard or something goes wrong, it hands over to the stronger model by itself, and stays with it until the conversation ends. That one makes fewer detours and costs more: Claude Sonnet 10 to 20 times as much as Haiku. Say "think hard" or "用强模型" to have it from the start. `keybox ai strong` uses it always, `keybox ai fast` goes back. With Claude Haiku, a job on the screen costs about one US cent or less.
   - **It works on its own and only asks about what is dangerous**: deleting, `sudo`, `git push`, publishing, sending, buying, anything with keys or passwords. Then the badge shows the whole command and waits: OK runs it, Up or Down does not, and after a minute the answer is no.
     - A fixed list decides the clear cases. For the rest, the usual model has a second look: it gets your words and the step, not what the assistant has read, and when it has doubts or does not answer, you are asked. It is a good judge, not a perfect one. Keep a backup of what matters.
+    - Tired of one question? Say "don't ask me about git push here any more" and confirm it once on the badge. That holds for one folder, and for a push, a pull request or a deployment. Forced pushes, other addresses, deleting, `sudo` and keys are always asked about. `keybox memory` lists what you allowed, `keybox memory ask-again` takes it back.
+  - **It works later, too**: "remind me at six to call Anna", "every weekday at half past eight, tell me about my day", "tell me when the download is done", "tell me when example.com is up again". The badge chimes and shows it, and chimes twice more until you press a button. Without a badge in reach it is a notification on the Mac, and the badge tells you once it is back.
+    - "What is planned?" lists it all, "forget the one about Anna" takes one back. The hub has to run at that time. What should have been done more than two hours ago, while the Mac slept, is left out; reminders always come.
+    - Nobody is there to say yes then, so it leaves out whatever would have to ask you, and does not touch the screen.
+  - **It remembers what you tell it**: "the shop means my shop-web project", "always answer in English". It stays on your Mac, and goes to the model at the start of each conversation. `keybox memory` shows it, `keybox memory forget 2` drops one.
+  - Give it a manner of speaking: "talk like a pirate from now on", "short and dry, please". `keybox hub-set --manner off` ends it.
+  - Short orders (a timer, the volume, the next song, lock the Mac, open a page of the badge) are done at once, without asking the model. Longer answers show and are read out while they are still being written.
   - **Coding goes to Claude Code**: "fix the login page in my shop project", "add a dark mode", "tell the shop session to run the tests again". It starts a session in that project, in the background and in Claude Code's own auto mode. The badge lists it, and tells you when it is finished or has a question.
     - It needs Claude Code on the Mac, and you must have opened that project (or the folder around it) in Claude Code once. It uses your Claude Code account, not the API key.
     - It changes the project itself. When another session is at work there, it takes a copy of its own (a git worktree). `claude attach` opens the session on the Mac.
@@ -129,7 +136,8 @@ UP and DOWN flip through the pages, then the menu. You choose the pages: **Setti
 - **Guard dog**: put the badge on your desk and leave the room. It notices people by how they change the Wi-Fi signal, and it hears noise. Then it barks, keeps a list with times, and the hub shows a notification on the Mac. UP makes it silent.
   - It learns the empty room for 15 seconds first. The badge restarts for this, which takes a few seconds.
   - It is a watchful pet, not an alarm system: someone who moves very little, or is far from the badge and the router, can go unnoticed. Without Wi-Fi it only hears. Nothing is recorded.
-- **Sonar**: how far it is to the wall, up to 3 m. The speaker chirps four times a second, the microphone hears the echoes, and the screen draws them. The red arc is the clearest one. OK keeps the number. Large, hard surfaces work best; curtains and people swallow the sound.
+- **Sonar**: how far it is to a wall, a desk or the ceiling, from 40 cm to 5 m. Point the screen at it: the speaker and the microphone are on that side. The badge chirps 13 times a second, too high for most people to hear, and draws the echoes. OK measures: it waits until the echoes agree, then beeps and keeps the number, and when they do not agree, it says so. The line below shows the last result and multiplies the two, for the area of a room. Talking and music hardly disturb it. Large, hard surfaces work best; curtains and people swallow the sound. The speed of sound is taken for 21 °C; ten degrees more or less make 2 %.
+- **Air organ**: lay the badge down, screen up, take your hands away for a second, then move a hand between 12 and 48 cm above it. Nearer is higher. Up or Down changes between notes and glide, OK starts anew.
 - **Investments**: your Trading 212 holdings, and the markets you follow. The Mac fetches the prices and the badge shows them, new every 2 seconds for holdings and every 5 for markets.
   - `keybox hub-set --t212-key` asks for a Trading 212 API key (in its app: Settings, API) and keeps it in `~/.config/keybox/trading212.json`. Give the key only the permissions Account data and Portfolio: KeyBox reads and never trades. `--t212-key off` removes it.
   - Trading 212 opens its API to Invest and Stocks ISA accounts, not to CFD. **Markets** therefore shows the markets themselves: gold, US 100, US 500, oil, EUR/USD and Bitcoin, from Yahoo Finance. These are not Trading 212's own buy and sell prices, and futures (gold, oil, the US indices) arrive late, so do not trade by them.
@@ -234,7 +242,8 @@ After adding Chinese text or an icon, run `python tools/gen_fonts.py`. It puts e
 ```bash
 python3 tools/sim/run.py                          # every page, both languages: missing glyphs, overlaps, text off the screen
 python3 tools/sim/run.py tools/sim/flows.txt      # button sequences
-python3 tools/sim/run.py tools/sim/senses.txt     # SSH key, alarm, guard dog, sonar, vitals
+python3 tools/sim/run.py tools/sim/senses.txt     # SSH key, alarm, guard dog, vitals
+python3 tools/sim/run.py tools/sim/sonar.txt      # sonar and air organ
 python3 tools/sim/run.py tools/sim/market.txt     # holdings and markets
 python3 tools/sim/run.py tools/sim/stress.txt     # long names, empty lists, error messages
 python3 tests/run_hid_sim.py                      # typing engine

@@ -32,7 +32,7 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 |---|---|
 | `{"t":"hello","mac":"name","epoch":s,"tz":minutes,"type":true,"ai":true,"v":2}` | `type`: this Mac lets the hub type (Accessibility); `ai`: the voice assistant has a key; `v` ≥ 2: it knows `peek`, `act` and a `reply` with `s` |
 | `{"t":"agents","work":n,"list":[{"id","app","name","st","at"}]}` | up to 8, on every change and after `hello` |
-| `{"t":"event","id","name","st","secs","text"}` | one agent just changed; the badge decides whether to interrupt |
+| `{"t":"event","id","name","st","secs","text","note"}` | one agent just changed; the badge decides whether to interrupt. `note`: a reminder that the owner asked for, which always does |
 | `{"t":"agent","id","name","st","at","ask","text"}` | answer to `get`; `ask` = the last request (≤ 160 bytes), `text` = the last message (≤ 640 bytes) |
 | `{"t":"agent",…,"app","dir","can":"rwx","do","on","i"}` | more about it, left out when a long command needs the room. `dir` = its folder; `can`: `r` read its words out, `w` show its window, `x` stop it. While it works: `do` = kind of step, `on` = with what (≤ 60 bytes), `i` = steps so far. Sent again on every change for 5 minutes after a `get` |
 | `{"t":"agent",…,"n","k":"say|pick|may","o":["label"],"long":true}` | the same, for a session that the badge can answer. `n` = number of the question, new after every answer. `say`: only words; `pick`: `text` is the question, `o` its 2 to 4 options (≤ 56 bytes each); `may`: `text` is all that would run (≤ 600 bytes, never shortened), `ask` what for. `long`: it wants a yes or no, but is too long or has hidden characters. Sent again without being asked when the open question of this session changes |
@@ -43,6 +43,7 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 | `{"t":"said","ok":true,"how":"heard|step","text","i"}` | the assistant: what it understood; what it is doing now. `i` = steps on the screen so far. While it works, a `step` or `eye` comes at least every 12 s; the badge gives up after 45 s without one |
 | `{"t":"eye","w":96,"h":54,"d","x","y"}` | the assistant works on the Mac's screen: a picture of it, 1 bit per pixel, rows filled up to bytes, highest bit first, base64; `h` ≤ 60. `x`,`y` = where it points, in these pixels, or missing. Without `d` only the point moves |
 | `{"t":"said","ok":true,"how":"may","n","text","cmd"}` | it asks before it runs `cmd` (≤ 230 bytes, never shortened); `text` = what for. No answer in 60 s means no |
+| `{"t":"said","ok":true,"how":"part","text"}` | the answer as far as it is written, at most seven times a second; only after a `rec` with `part`. A `step` after it takes it back |
 | `{"t":"said","ok":true,"how":"done","text","page","p"}` | its answer; `page` and `p` only when OK should open a page of the badge |
 | `{"t":"voice","on":true}`, audio, `{"t":"voice","on":false}` | the answer, read out; only after a `rec` with `say`. On USB the audio is `{"t":"voice","at":samples before it,"d":"base64"}`, no more than three at once and 66 in a second: the badge has 4 KB for lines that wait |
 | `{"t":"said","ok":true,"how":"go","page","p"}` | nothing to read: open this page now |
@@ -74,7 +75,7 @@ Order in `list`: ask, work, limit, done, idle; newest first.
 | `{"t":"hello","fw":"2.0.0","lang":"zh"}` | |
 | `{"t":"get","id","peek":true}` | details of one agent; also marks it as seen, except with `peek`. An empty `id`: nobody looks at one any more |
 | `{"t":"act","id","a":"read|show|stop"}` | read its last words out, show its window on the Mac, stop a job that the assistant started |
-| `{"t":"rec","on":true,"to":"type|note|ask|reply","n","say":true}` | audio follows; `say`: read the answer out; `reply` is for the question `n`; `ask` is for the assistant, and the same as `type` without a key |
+| `{"t":"rec","on":true,"to":"type|note|ask|reply","n","say":true,"part":true}` | audio follows; `say`: read the answer out; `part`: show it while it is written; `reply` is for the question `n`; `ask` is for the assistant, and the same as `type` without a key |
 | `{"t":"rec","on":false}` | done speaking: transcribe |
 | `{"t":"rec","on":false,"drop":true}` | forget it; also stops the assistant and the command it runs |
 | `{"t":"hush"}` | stop reading the answer out |

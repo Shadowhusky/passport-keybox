@@ -149,7 +149,7 @@ footer .in{display:grid;grid-template-columns:1fr!important}}
 </ol><p style="margin-top:32px"><a class="go box px" href="https://github.com/Shadowhusky/passport-keybox"><span class="en">Code and README</span><span class="zh">代码和说明</span></a></p></div></div></section>
 </main>
 <footer class="band"><div class="in"><img class="dog" style="--n:112;margin:0" src="art/asleep.png" alt="" width="112" height="65">
-<p><span class="en">KeyBox 3.8.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.8.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
+<p><span class="en">KeyBox 3.9.0. An independent project, not made by FoloToy, TRAE or Anthropic.</span><span class="zh">KeyBox 3.9.0，独立项目，与 FoloToy、TRAE、Anthropic 官方无关。</span></p></div></footer>
 <script>
 const film=()=>{const v=document.getElementById('vid'),l=zh?'zh':'en';if(v.dataset.l===l)return;v.dataset.l=l;v.poster=`art/film.${l}.webp`;v.src=`film/keybox-${l}.mp4`;v.setAttribute('aria-label',zh?'KeyBox 短片，33 秒':'KeyBox film, 33 seconds')}
 document.getElementById('vid').onerror=()=>document.getElementById('film').remove()
@@ -186,7 +186,8 @@ const F=[
  [55,0,1,'Big code','放大二维码','Press OK on the pass, and the code gets big. A phone camera opens your link.','在名片上按确定键，二维码就放大。对方用手机一扫，就能打开你的链接。']]},
 {tab:['Senses','感知'],head:['It hears, and it feels the room','听得见，也感觉得到'],to:[
  [-6,0,1,'Guard dog','看门狗','Leave the badge on your desk. A person who moves changes the Wi-Fi signal, and the husky notices. It barks and writes down when. Here, somebody walks by in a moment.','把胸牌留在桌上。有人走动，Wi-Fi 信号就会变，哈士奇察觉到就叫，还会记下时间。这里马上会有人路过。'],
- [66,0,1,'Sonar','声呐测距','How far is the wall? The speaker chirps, the microphone hears the echoes, and the screen draws them. The red one is the clearest. Up to 3 m.','离墙多远？扬声器发出短促的声音，麦克风接收回声，屏幕把回声画出来，红色的最清楚。最远 3 米。'],
+ [66,0,1,'Sonar','声呐测距','How far is the wall? Point the screen at it. The badge chirps, hears the echoes and draws them. OK measures, and keeps the number once the echoes agree. 40 cm to 5 m.','离墙多远？屏幕对准它就行。胸牌发出短促的高音，再把听到的回声画出来。按确定键测量，几次回声一致了才留下读数。40 厘米到 5 米。'],
+ [68,0,1,'Air organ','隔空琴','Lay the badge down and move a hand above it. The sonar follows your hand, and its height is the note. Here, a hand plays in a moment.','胸牌平放，手在上方上下移动。声呐跟着你的手，高低就是音符。稍等，这里会有一只手来弹。'],
  [60,0,1,'Alarm','闹钟','Set it with the three buttons, or by voice. The badge can sleep deeply until then, so the battery lasts for days.','用三个按键设，也可以直接说。响之前胸牌可以一直深度睡眠，电池能用好几天。'],
  [-7,0,1,'Sunrise','日出','The screen gets light for five minutes before the tune plays. Sped up here.','响铃前五分钟，屏幕慢慢变亮，然后才放音乐。这里是快放。'],
  [63,0,1,'Vitals','胸牌状态','How long the battery will last, how warm the chip is, how good the signal.','电池还能用多久，芯片热不热，信号好不好。']]},
@@ -207,7 +208,7 @@ const F=[
  [43,0,0,'Torch','手电筒','The whole screen turns white. Up and Down change the light.','整块屏幕变白，上下键调亮度。'],
  [41,0,0,'Snake','贪吃蛇','For the lift. Up and Down turn.','等电梯时玩一把，上下键转弯。']]}]
 const HOME=[0,3,4,6]
-const owner=p=>[16,52,53].includes(p)?0:p===54?1:[2,3,4,5,30,31,40,64,65].includes(p)?2:p===17?3:p===55?4:[60,61,62,63,66].includes(p)?5:6
+const owner=p=>[16,52,53].includes(p)?0:p===54?1:[2,3,4,5,30,31,40,64,65].includes(p)?2:p===17?3:p===55?4:[60,61,62,63,66,68].includes(p)?5:6
 
 $('tabs').innerHTML=F.map((f,i)=>`<button class="box px" data-t="${i}">${L(...f.tab)}</button>`).join('')
 let tab=-1,chip=-1

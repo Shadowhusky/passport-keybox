@@ -30,6 +30,7 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
 - **Watches your agents.** Claude Code and Codex: who works, for how long, who waits for you.
 - **Answers them too.** Allow a command, pick an option, or hold OK and say it. No walk back to the desk.
 - **Does what you say.** Hold OK and talk. It works on your Mac by itself, gives coding jobs to Claude Code, and can use everything on the badge: ask for a stock price, a timer or the lights. Only dangerous steps need your OK on the badge.
+- **Keeps things in mind.** "Remind me at six", "every morning at eight, tell me about my day", "tell me when the download is done". It also remembers what you told it about yourself.
 - **Holds your SSH key.** `git push` waits until you press OK on the badge, whoever typed it: you or an agent.
 - **Types your codes.** 2FA and passwords go straight into any computer over Bluetooth. Import from Google Authenticator.
 
@@ -48,7 +49,8 @@ KeyBox puts them on the badge around your neck. It chimes when one needs an answ
 - **Has handy tools.** Speed test, Wi-Fi as a QR code, copied text to your phone, Mac status, timer.
 - **Guards your desk.** Leave it there: the husky notices movement through Wi-Fi, barks, and writes down when.
 - **Wakes you up.** A slow sunrise on the screen, then a tune.
-- **Measures the room.** Sonar, with nothing but its speaker and microphone.
+- **Measures the room.** Sonar up to 5 m, with nothing but its speaker and microphone.
+- **Plays music.** Move a hand above the screen: the air organ turns its height into notes.
 - **Shows your money.** Your Trading 212 holdings, live, and the markets you follow. Read only, one press hides the amounts, and it can be a page of the home screen.
 - **And yes, Snake.** Meetings can be long.
 
