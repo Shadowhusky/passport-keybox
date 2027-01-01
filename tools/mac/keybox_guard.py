@@ -16,6 +16,7 @@ DANGERS = re.compile(r"""
         (npm|pnpm|yarn|bun|cargo|uv|poetry|gem|twine|vsce)\s+(\S+\s+)?(publish|unpublish|upload|yank|deprecate|push) | \S*(wrangler|vercel|netlify|flyctl|fly|firebase|heroku|railway)\s+.*(deploy|publish|delete|destroy|secret|--prod) |
         docker\s+.*(\brm\b|rmi|prune|push|down\s+.*-v) | kubectl\s+(delete|apply|scale|drain|replace|rollout) | (terraform|tofu|pulumi)\s+(apply|destroy|up|import) |
         (brew|port|pip3?|uv\s+pip|npm|pnpm)\s+(uninstall|remove|rm|autoremove|zap) |
+        keybox\s+(backup|restore|install|uninstall|stock|toolbox|pair-reset|link-mac|hub|hub-install|hub-uninstall|wifi|http-set|ssh|agents|type|\S+-del|(totp|vault)-\S+) |
         rsync\s+.*--(delete|remove-source) | scp | sftp | ftp | nc | ncat | telnet
     )(?=$|[\s;&|)'"]) |
     (curl|wget)\b(?!.*\b(localhost|127\.0\.0\.1)\b).*\s(-X\s*(POST|PUT|PATCH|DELETE)|-d|--data\S*|-F|--form\S*|-T|--upload-file|--post-\S+|--request|--json)(\s|=|$) |

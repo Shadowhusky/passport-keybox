@@ -51,6 +51,7 @@ bool face_live_back(void);                    // closes what lies over the page,
 bool faces_draw_agents(uint32_t since_ms, uint32_t now_ms, bool fresh);    // the list of sessions; true while it moves
 bool face_live_talk_on(void);                 // an answer is shown: a held OK continues the conversation
 void lab_timer_start(int seconds);
+int  lab_timer_left(void);                    // seconds, 0 = no countdown runs
 void assistant_tick(uint32_t now_ms);          // does what the assistant on the Mac wants of the badge
 void faces_background_tick(uint32_t now_ms); // alerts from agents and the calendar
 uint32_t agent_key(const char *id);
@@ -77,6 +78,7 @@ bool senses_live_busy(void);
 uint32_t alarm_due_s(void);                    // seconds until the alarm rings, 0 = it is off
 uint32_t alarm_light_s(void);                  // until the sun starts to rise before it
 void alarm_time_text(char out[8]);
+int  alarm_get(void);                          // packed like this:
 bool alarm_set(int packed);                    // minute of the day, repeat << 11, on << 13; false without the time of day
 bool ui_is_busy(void);                         // nothing may take the place of this page now
 

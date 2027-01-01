@@ -1,11 +1,13 @@
 #include "ui_core.h"
 #include "ui_live_api.h"
+#include "app_kb.h"
 #include "bsp_display.h"
 #include "hid_defs.h"
 #include "hid_engine.h"
 #include "mac_link.h"
 #include "net_tools.h"
 #include "radio_mgr.h"
+#include "senses.h"
 #include "store.h"
 
 #include "cJSON.h"
@@ -42,6 +44,44 @@ static cJSON *names_of(const char *kind) {
     return list;
 }
 
+// The name card's own words are the only text in it.
+static cJSON *state_of_badge(void) {
+    senses_vitals_t v;
+    senses_vitals(&v);
+    char name[44], line[64], link[204];
+    store_pass(name, sizeof(name), line, sizeof(line), link, sizeof(link));
+    const struct { const char *key; int value; } facts[] = {
+        { "bat", v.soc }, { "chg", v.charging }, { "left", v.minutes_left }, { "temp", v.chip_c }, { "rssi", v.rssi }, { "up", (int)v.up_s },
+        { "alarm", alarm_get() }, { "due", (int)alarm_due_s() }, { "timer", lab_timer_left() }, { "bl", store_brightness() }, { "vol", store_volume() },
+        { "say", store_say() }, { "alerts", store_alerts() }, { "dim", store_sleep_sec() }, { "hide", store_money_hidden() }, { "home", home_pages() }, { "ble", radio_kind() == KB_RADIO_BT },
+    };
+    cJSON *o = cJSON_CreateObject();
+    for (unsigned i = 0; i < sizeof(facts) / sizeof(facts[0]); i++) cJSON_AddNumberToObject(o, facts[i].key, facts[i].value);
+    cJSON_AddStringToObject(o, "fw", app_keybox_fw_version());
+    cJSON_AddStringToObject(o, "name", name);
+    cJSON_AddStringToObject(o, "line", line);
+    cJSON_AddStringToObject(o, "link", link);
+    return o;
+}
+
+static const char *name_card(const link_order_t *o) {
+    char name[44], line[64], link[204];
+    store_pass(name, sizeof(name), line, sizeof(line), link, sizeof(link));
+    bool is_name = strcmp(o->kind, "name") == 0, is_line = strcmp(o->kind, "line") == 0;
+    if (!is_name && !is_line && strcmp(o->kind, "link") != 0) return "unknown";
+    if (strlen(o->words) > (is_name ? 40u : is_line ? 60u : 200u)) return "too long";
+    store_set_pass(is_name ? o->words : name, is_line ? o->words : line, is_name || is_line ? link : o->words);
+    ui_recount_items();
+    return "";
+}
+
+static const char *add_shortcut(const link_order_t *o) {
+    kb_macro_rec_t m = {0};
+    if (!kb_spec_ok(o->words)) return "unknown keys";
+    if (strlen(o->spec) >= sizeof(m.label) || strlen(o->words) >= sizeof(m.spec) || kb_macro_rec_make(&m, o->spec, o->words) != 0) return "too long";
+    return store_macro_add(&m) >= 0 ? "" : "no free place";
+}
+
 static const char *press(const link_order_t *o, uint32_t now) {
     bool http = strcmp(o->kind, "http") == 0;
     if (http || strcmp(o->kind, "wake") == 0) {
@@ -69,6 +109,9 @@ static void settings(const link_order_t *o) {
     if (o->vol >= 0) store_set_volume(o->vol);
     if (o->alerts >= 0 && o->alerts <= 2) store_set_alerts(o->alerts);
     if (o->say >= 0) store_set_say(o->say);
+    if (o->dim >= 0) store_set_sleep_sec(o->dim);
+    if (o->hide >= 0) store_set_money_hidden(o->hide);
+    if (o->home > 0) home_set_pages(o->home);
     if (o->lang[0]) ui_set_lang(strcmp(o->lang, "zh") == 0 ? UI_LANG_ZH : UI_LANG_EN);
 }
 
@@ -87,12 +130,15 @@ void assistant_tick(uint32_t now) {
     }
     uint32_t seq = link_order(NULL);
     if (seq == seen) return;
-    link_order_t o;
+    static link_order_t o;
     seen = link_order(&o);
     if (!face_live_asking()) { (void)link_answer(o.n, false, "nobody waits", NULL); return; }
     const char *err = "";
     if (strcmp(o.what, "names") == 0) { (void)link_answer(o.n, true, "", names_of(o.kind)); return; }
-    if (strcmp(o.what, "press") == 0) err = press(&o, now);
+    if (strcmp(o.what, "state") == 0) { (void)link_answer(o.n, true, "", state_of_badge()); return; }
+    if (strcmp(o.what, "card") == 0) err = name_card(&o);
+    else if (strcmp(o.what, "add") == 0) err = add_shortcut(&o);
+    else if (strcmp(o.what, "press") == 0) err = press(&o, now);
     else if (strcmp(o.what, "set") == 0) settings(&o);
     else if (strcmp(o.what, "timer") == 0 && o.i > 0 && o.i < 86400) lab_timer_start(o.i);
     else if (strcmp(o.what, "alarm") == 0 && o.i >= 0) err = alarm_set(o.i) ? "" : "the badge does not know the time";

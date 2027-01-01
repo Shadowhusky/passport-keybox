@@ -61,6 +61,8 @@ static void alarm_save(void) {
     s_al.changed = false;
 }
 
+int alarm_get(void) { alarm_read(); return s_al.minute | s_al.repeat << 11 | (s_al.on ? 1 << 13 : 0); }
+
 bool alarm_set(int packed) {
     if (!clock_ok()) return false;
     s_al.minute = (packed & 2047) % 1440;
@@ -591,6 +593,7 @@ void senses_live_enter(int page, int param) {
     if (page == PG_ALARM) { alarm_read(); s_al.field = 0; }
     else if (page == PG_VITALS) vitals_look(s_enter_ms);
     else if (page == PG_SONAR) sonar_open();
+    else if (page == PG_GUARD && param == GUARD_START) guard_key(KB_ACT_TAP, KB_BTN_OK);
     else if (page == PG_GUARD && param) { guard_leave(s_enter_ms); s_gd.silent = param == GUARD_SILENT; }
     draw(s_enter_ms);
 }

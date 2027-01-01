@@ -88,7 +88,10 @@ typedef struct {
     uint8_t hash[32];
     char host[48], by[28];       // the hub's word: where it goes, and which program asks
 } link_sign_t;
-typedef struct { int n, i, bl, vol, alerts, say; char what[8], kind[8], lang[4], spec[48]; } link_order_t;   // the assistant wants something of the badge
+typedef struct {
+    int n, i, bl, vol, alerts, say, home, dim, hide;    // settings: -1 = leave it as it is
+    char what[8], kind[8], lang[4], spec[48], words[204];
+} link_order_t;                                         // the assistant wants something of the badge
 
 void link_init(void);
 void link_note_usb(void);                         // a ping arrived over USB

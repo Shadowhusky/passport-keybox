@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import keybox_today
 from keybox_speech import RATE
-from keybox_voice import ENGINE, FOLDER, MODEL, VOICES, Voice, chosen, language
+from keybox_voice import ENGINE, FASTEST, FOLDER, MODEL, SLOWEST, STEP, VOICES, Voice, chosen, language, speed
 
 MODEL_URL = "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice/resolve/85e237c12c027371202489a0ec509ded67b5e4b5/"
 FILES = {      # sha256, bytes
@@ -164,9 +165,15 @@ def run(rest: list[str]) -> None:
         config[f"voice_{tongue}"] = name
         keybox_today.save_config(config)
         print(f"{'Chinese' if tongue == 'zh' else 'English'} answers are spoken by {name} now.")
+    elif what in ("faster", "slower", "normal") or re.fullmatch(r"\d(\.\d+)?", what):
+        now = speed(config)
+        wanted = {"faster": now + STEP, "slower": now - STEP, "normal": 1.0}.get(what) or float(what)
+        config["voice_speed"] = round(min(FASTEST, max(SLOWEST, wanted)), 2)
+        keybox_today.save_config(config)
+        print(f"Answers are spoken at {config['voice_speed']:g} times the normal speed now ({SLOWEST:g} to {FASTEST:g}).")
     elif what:
-        raise SystemExit("Usage: keybox voice [install | remove | try [TEXT] | NAME]")
+        raise SystemExit("Usage: keybox voice [install | remove | try [TEXT] | NAME | faster | slower | normal | 1.2]")
     else:
-        print("Voice: " + (f"{chosen(config, 'zh')} for Chinese, {chosen(config, 'en')} for English" if ENGINE.exists() else "macOS. A natural one: keybox voice install"))
+        print("Voice: " + (f"{chosen(config, 'zh')} for Chinese, {chosen(config, 'en')} for English" if ENGINE.exists() else "macOS. A natural one: keybox voice install") + f". Speed {speed(config):g}")
         for tongue, all_names in VOICES.items():
             print(f"  {'Chinese' if tongue == 'zh' else 'English'}: {', '.join(all_names)}")

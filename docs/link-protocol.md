@@ -48,7 +48,9 @@ The same messages travel over both. Every JSON message is at most **1100 bytes**
 | `{"t":"said","ok":true,"how":"go","page","p"}` | nothing to read: open this page now |
 | `{"t":"ask","n","a":"names","k":"totp|vault|macro|http|wake"}` | the names of saved entries, never their contents |
 | `{"t":"ask","n","a":"press","k":"http|wake|macro","i"}`, `{…,"k":"keys","spec"}` | press a saved button or a key combination |
-| `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"alarm","i":minute of the day + repeat * 2048 + on * 8192}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts","say"}` | start a countdown; set the alarm, repeat is 0 once, 1 daily, 2 Monday to Friday; change settings |
+| `{"t":"ask","n","a":"timer","i":seconds}`, `{"t":"ask","n","a":"alarm","i":minute of the day + repeat * 2048 + on * 8192}`, `{"t":"ask","n","a":"set","bl","vol","lang","alerts","say","dim","hide","home"}` | start a countdown; set the alarm, repeat is 0 once, 1 daily, 2 Monday to Friday; change settings. `dim` = seconds, 0 never; `hide` covers amounts of money; `home` = pages of the home screen, 4 bits each from the lowest: 1 agents, 2 today, 3 name card, 4 investments, 5 markets, 6 Mac status. The last three since firmware 3.7 |
+| `{"t":"ask","n","a":"state"}` | how the badge is. The answer's `l` is an object: `bat`, `chg`, `left` (minutes), `temp`, `rssi`, `up`, `fw`, `alarm` (packed as above), `due` (seconds until it rings), `timer` (seconds left), `ble`, the name card and the settings. Since 3.7, like the next two |
+| `{"t":"ask","n","a":"card","k":"name|line|link","s"}`, `{"t":"ask","n","a":"add","k":"macro","spec":name,"s":keys}` | change one part of the name card; save a shortcut |
 | `{"t":"key","n"}` | asks for the public SSH key; sent after `hello` |
 | `{"t":"sign","n","d":"base64","host","by"}`, `{"t":"sign","n","off":true}` | sign these bytes (≤ 840) once the owner has pressed OK; it is no longer needed. The badge reads the user name from the bytes and signs nothing but SSH logins and SSHSIG messages. `host` and `by` (≤ 27 bytes) come from the Mac |
 | `{"t":"did","a":"vol_up","ok":true}` | answer to `do`; with `"a":"reply"`, to a `reply` that chose something or brought its own words; with `"a":"act"`, to an `act` |
@@ -79,7 +81,7 @@ Order in `list`: ask, work, limit, done, idle; newest first.
 | `{"t":"heard","n","dry","lost"}` | samples of the answer played so far, with the lost ones: at once after `voice` on, every 0.1 s, and at the end. `dry` = times nothing was left to play, `lost` = samples that did not arrive or did not fit |
 | `{"t":"may","n","ok","shown"}` | answer to `may`; `shown` is false when the command did not fit the screen |
 | `{"t":"reply","n","i"}`, `{"t":"reply","n","s":"words"}` | answer to the question `n` of a session: option `i`, or 1 = allow once and 0 = refuse. `s`: send these words. Without both: send what was just said. The hub takes a yes only for a command that it has shown in full |
-| `{"t":"ans","n","ok","err","l":[[slot,"name"]]}` | answer to `ask`. The badge only does what `ask` says while somebody waits on the talk page |
+| `{"t":"ans","n","ok","err","l":[[slot,"name"]]}` | answer to `ask`; to `state`, `l` is an object. The badge only does what `ask` says while somebody waits on the talk page |
 | `{"t":"hid","l":["K 2 4","K 0 0"]}` | Wi-Fi only: the same lines as `KBHID` on USB, up to 24, in order. The hub plays them through the helper like `KBHID` |
 | `{"t":"key","n","d":"base64"}` | the public SSH key, a point on P-256 (65 bytes), or empty without one; also unasked, with `n` 0, when it was made or deleted |
 | `{"t":"sig","n","s":"base64"}`, `{"t":"sig","n","err"}` | the signature, r and s with 32 bytes each; or why there is none |

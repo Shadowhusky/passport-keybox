@@ -89,7 +89,7 @@ The original firmware stays. Switch to it in the badge's settings, come back wit
 ## Good to know
 
 - **Treat it like a house key.** Your secrets are encrypted, but the key sits on the same chip. Someone who has the badge can use it. Don't make it your only second factor.
-- **What leaves your Mac:** with the assistant on, your words, command results and screenshots it needs go to Anthropic. Recordings and the badge's codes and passwords never do. The markets page asks Yahoo Finance about the markets you follow, never about what you hold.
+- **What leaves your Mac:** with the assistant on, your words, command results and screenshots it needs go to Anthropic. Recordings and the badge's codes and passwords never do. Ask it about your investments and your holdings go along too; otherwise they stay on your Mac. Yahoo Finance is asked about the markets you follow and the companies you ask about, and never told what you hold.
 - **It can't copy door cards.** The hardware has no reader for that.
 - **Other editions of the AI Passport** store their data differently, so the installer leaves them alone.
 - **No Windows or Linux hub.** Codes, passwords, shortcuts and the remote still work there over Bluetooth.

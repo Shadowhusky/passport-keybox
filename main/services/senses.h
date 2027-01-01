@@ -6,7 +6,7 @@
 // What the chip can tell about the room and about itself.
 // The chip can feel the room only in the first Wi-Fi start after a restart, so the badge restarts to stand guard.
 void senses_guard_restart(bool silent);
-enum { GUARD_NONE, GUARD_BARKS, GUARD_SILENT };
+enum { GUARD_NONE, GUARD_BARKS, GUARD_SILENT, GUARD_START };    // GUARD_START: a page opened with it does what OK does there
 int  senses_guard_boot(void);                         // what the restart was for; before Wi-Fi starts
 bool senses_watch_start(void);                        // needs Wi-Fi; false when it is off
 void senses_watch_pause(void);                        // Wi-Fi is gone, but it may come back

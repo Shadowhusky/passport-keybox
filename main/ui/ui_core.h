@@ -165,6 +165,8 @@ void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count);
 void menu_run_action(int code, int arg2);
 int  home_faces(void);                            // how many
 int  home_face(int row);                          // FACE_NONE for a row of the menu
+int  home_pages(void);                            // packed like store_home()
+void home_set_pages(int packed);
 const char *help_card_body(int doc_id);
 const char *help_card_title(int doc_id);
 #define DOC_PAIRING       1

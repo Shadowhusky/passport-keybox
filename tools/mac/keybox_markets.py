@@ -17,7 +17,8 @@ from keybox_today import CONF_DIR, load_config
 
 KEY_FILE = CONF_DIR / "trading212.json"
 T212 = os.environ.get("KEYBOX_T212_URL", "https://live.trading212.com")
-QUOTES = os.environ.get("KEYBOX_QUOTES_URL", "https://query1.finance.yahoo.com/v8/finance/spark")
+YAHOO = os.environ.get("KEYBOX_YAHOO_URL", "https://query1.finance.yahoo.com")
+QUOTES = f"{YAHOO}/v8/finance/spark"
 POSITIONS_S, SUMMARY_S, QUOTES_S = 1.8, 6.0, 5.0      # Trading 212 allows one request per 1 s and per 5 s
 RECORD_S = 60
 FOLLOW_S = 12 * 3600                                  # the watchlist is followed this long after somebody looked
@@ -75,6 +76,47 @@ def ask_quotes(symbols: list[str]) -> dict:
     query = urllib.parse.urlencode({"symbols": ",".join(symbols), "interval": "5m", "range": "1d"})
     with _open(urllib.request.Request(f"{QUOTES}?{query}", headers={"User-Agent": "Mozilla/5.0"}), timeout=8) as answer:
         return json.loads(answer.read())
+
+
+def ask_yahoo(path: str, **query) -> dict:
+    with _open(urllib.request.Request(f"{YAHOO}/{path}?{urllib.parse.urlencode(query)}", headers={"User-Agent": "Mozilla/5.0"}), timeout=8) as answer:
+        return json.loads(answer.read())
+
+
+def ask_price(symbol: str) -> dict | None:
+    """What is known about one symbol today, nothing when there is no such symbol."""
+    try:
+        return ask_yahoo(f"v8/finance/chart/{urllib.parse.quote(symbol)}", interval="5m", range="1d")["chart"]["result"][0]["meta"]
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 404, 422):
+            return None
+        raise
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def find_symbols(name: str) -> list[str]:
+    found = ask_yahoo("v1/finance/search", q=name, quotesCount=5, newsCount=0).get("quotes") or []
+    return [one["symbol"] for one in found if one.get("symbol") and one.get("quoteType") in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY", "CURRENCY", "FUTURE", "MUTUALFUND")]
+
+
+def price_words(meta: dict) -> str:
+    """One line for the assistant, such as: Tesla, Inc. (TSLA, NasdaqGS): $389.99, +0.63% ..."""
+    currency, now = meta.get("currency") or "", time.time()
+    price, before = meta["regularMarketPrice"], meta.get("previousClose") or meta.get("chartPreviousClose")
+    words = [f"{meta.get('longName') or meta.get('shortName') or meta['symbol']} ({meta['symbol']}, {meta.get('fullExchangeName') or '?'}): {money(price, currency)}"]
+    if before:
+        words.append(f"{percent(price, before):+.2f}% against the close before, {money(before, currency)}")
+    for what, low, high in (("today", "regularMarketDayLow", "regularMarketDayHigh"), ("in 52 weeks", "fiftyTwoWeekLow", "fiftyTwoWeekHigh")):
+        if meta.get(low) and meta.get(high):
+            words.append(f"{what} {money(meta[low], currency)} to {money(meta[high], currency)}")
+    hours = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    is_open = hours.get("start", 0) <= now < hours.get("end", now + 1)
+    words.append(f"price of {time.strftime('%a %H:%M', time.localtime(meta.get('regularMarketTime') or now))}, the market is {'open' if is_open else 'closed'}")
+    after = meta.get("fulldayPrice")
+    if not is_open and after and after != price:
+        words.append(f"outside trading hours {money(after, currency)}")
+    return "; ".join(words)
 
 
 def watched(config: dict) -> list[tuple[str, str, str]]:
@@ -309,6 +351,84 @@ class Markets:
         if drawn:
             message |= {"from": clock(line[0][0]), "to": clock(line[-1][0])}
         return message
+
+    # For the assistant, in words
+
+    def _held_words(self, one: dict, is_hidden: bool) -> str:
+        impact, thing, paid = one["walletImpact"], one["instrument"], one["averagePricePaid"]
+        cost, gain, past = impact["totalCost"] or 0, impact["unrealizedProfitLoss"] or 0, self.past.get(thing["ticker"]) or []
+        words = [f"{thing['name']} ({thing['ticker'].split('_')[0]}): now {money(one['currentPrice'], thing['currency'])}"]
+        if not is_hidden:
+            words.append(f"{one['quantity']:,.4f}".rstrip("0").rstrip(".") + f" shares worth {money(impact['currentValue'] or 0, impact['currency'], 2)}, bought at {money(paid, thing['currency'])} on average")
+        words.append(f"{gain / cost * 100 if cost else 0:+.2f}% since bought" + ("" if is_hidden else f" ({signed(gain, impact['currency'])})"))
+        if len(past) > 1:
+            words.append(f"{percent(one['currentPrice'], past[0][1]):+.2f}% since {clock(past[0][0])} today")
+        return ", ".join(words)
+
+    def _no_holdings(self) -> str:
+        if not self.key:
+            return "No Trading 212 key is set on this Mac. The owner turns it on in Terminal with: keybox hub-set --t212-key"
+        if self.state["positions"] == "refused":
+            return "Trading 212 refuses the key. It needs a live Invest or ISA account and the permissions Account data and Portfolio."
+        return "Trading 212 does not answer now." if self.positions is None else ""
+
+    def tell_holdings(self, is_hidden: bool) -> tuple[str, bool]:
+        with self.lock:
+            self._holdings()
+            if problem := self._no_holdings():
+                return problem, False
+            rows = sorted(self.positions, key=lambda one: -(one["walletImpact"]["currentValue"] or 0))
+            account, part = self.summary or {}, (self.summary or {}).get("investments") or {}
+            currency = account.get("currency") or (rows[0]["walletImpact"]["currency"] if rows else "GBP")
+            gain, cost = (part.get(name) if part.get(name) is not None else sum(one["walletImpact"][name] or 0 for one in rows) for name in ("unrealizedProfitLoss", "totalCost"))
+            head = [f"Trading 212, {len(rows)} holdings, prices of {clock(self.priced['positions'])}", f"all together {gain / cost * 100 if cost else 0:+.2f}% since bought"]
+            if not is_hidden:
+                head[1] += f" ({signed(gain, currency)})"
+                head.append(f"account worth {money(account['totalValue'], currency, 2)}" if account.get("totalValue") is not None else f"worth {money(cost + gain, currency, 2)}")
+                cash = (account.get("cash") or {}).get("availableToTrade")
+                head += [f"of it free cash {money(cash, currency, 2)}"] if cash is not None else []
+            return "; ".join(head) + "\n" + "\n".join(self._held_words(one, is_hidden) for one in rows), True
+
+    def _held_as(self, name: str, symbol: str) -> list[dict]:
+        """Trading 212 writes TSLA_US_EQ and VODl_EQ for what Yahoo calls TSLA and VOD.L."""
+        def is_it(one: dict) -> bool:
+            ticker, called = one["instrument"]["ticker"], one["instrument"]["name"]
+            same = re.sub(r"[a-z]$", "", ticker.split("_")[0]) == symbol.split(".")[0].upper() and ("_US_" in ticker) == ("." not in symbol)
+            return same or len(name) > 2 and bool(re.search(rf"\b{re.escape(name)}\b", called, re.I))
+
+        return [one for one in self.positions or [] if is_it(one)]
+
+    def tell_price(self, name: str, symbol: str, is_hidden: bool) -> tuple[str, bool]:
+        """Yahoo is asked about what the owner asked about. It is not told whether they hold it."""
+        known = KNOWN.get(symbol.lower()) or KNOWN.get(name.lower())
+        symbol = known[0] if known else symbol
+        lines, problem = [], f"No price found for {name} ({symbol}). Check the symbol with web_search, as Yahoo Finance writes it."
+        try:
+            meta = ask_price(symbol) if re.fullmatch(r"[A-Za-z0-9.^=-]{1,20}", symbol) else None
+            if not meta:
+                found = find_symbols(name)
+                meta = ask_price(found[0]) if found else None
+            if meta and meta.get("regularMarketPrice") is not None:
+                symbol = meta["symbol"]
+                lines.append(price_words(meta) + ("; futures, about 10 minutes late" if symbol.endswith("=F") else ""))
+        except (OSError, ValueError):
+            problem = "Yahoo Finance does not answer now."
+        if not known:
+            with self.lock:
+                self._holdings()
+                lines += ["The owner holds it at Trading 212: " + self._held_words(one, is_hidden) for one in self._held_as(name, symbol)]
+        return ("\n".join(lines), True) if lines else (problem, False)
+
+    def tell_watched(self) -> tuple[str, bool]:
+        with self.lock:
+            self.looked = time.monotonic()
+            self._prices()
+            if not self.symbols:
+                return "The owner follows no markets.", True
+            rows = [(name, symbol, row) for symbol, name, _ in watched(load_config()) if (row := self._watched_row(symbol, name))]
+            if not rows:
+                return "Yahoo Finance does not answer now.", False
+            return "\n".join(f"{name} ({symbol}): {row['p']}, {row['c']:+.2f}% against the close before{', closed' if row.get('z') else ''}{', about 10 minutes late' if row['s'] else ''}" for name, symbol, row in rows), True
 
     def answer(self, given: dict) -> list[dict]:
         tab, chinese = 1 if given.get("tab") == 1 else 0, given.get("l") == "zh"

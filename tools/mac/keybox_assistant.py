@@ -14,6 +14,8 @@ from pathlib import Path
 import keybox_coder
 from keybox_guard import JUDGE, is_dangerous, is_harmless, reads_content
 from keybox_link import cut, hides_something
+from keybox_markets import DEFAULT, KNOWN
+from keybox_voice import VOICES
 from keybox_eye import AGENTS, LOOKS, NOT_RUN, TERMINALS, TOOLSET, Eye, NotAllowed, Taken
 
 KEY_FILE = Path.home() / ".config" / "keybox" / "anthropic.key"
@@ -37,11 +39,16 @@ PAGES = {
     "agents": 16, "today": 17, "name_card": 55, "keys": 2, "login_codes": 3, "passwords": 4, "shortcuts": 5, "http_keys": 6,
     "wake_pc": 9, "password_generator": 40, "remote": 7, "media_remote": 32, "slides_remote": 33, "mouse_remote": 34,
     "mac_buttons": 15, "wifi": 8, "nearby_networks": 14, "share_wifi_code": 57, "phone_setup": 51, "bluetooth": 10,
-    "channel_meter": 35, "tools": 11, "speed_test": 56, "clipboard_code": 58, "mac_status": 59, "timer": 37, "torch": 43,
-    "alarm": 60, "guard_dog": 62, "sonar_distance": 66, "badge_vitals": 63, "ssh_key": 64, "investments_and_market_prices": 67,
+    "channel_meter": 35, "tools": 11, "speed_test": (56, 1), "clipboard_code": 58, "mac_status": 59, "timer": 37, "torch": 43,
+    "alarm": 60, "guard_dog": 62, "start_guard_dog": (62, 3), "sonar_distance": 66, "badge_vitals": 63, "ssh_key": 64, "investments": 67, "markets": (67, 1),
     "extras": 18, "scoreboard": 39, "sound_spectrum": 46, "synth": 44, "morse": 45, "games": 12, "snake": 41, "sky_runner": 42,
-    "settings": 13, "brightness": 38, "time_zone": 49, "home": 0,
+    "settings": 13, "home_pages": 19, "brightness": 38, "time_zone": 49, "home": 0,
 }
+# Pages that open by themselves, or that another tool opens with what they need.
+NOT_OFFERED = {"TOTP_LIVE", "VAULT_LIVE", "BLE_TRACKER", "INFO_CARD", "CONFIRM", "AGENT", "ALERT", "TALK", "WAKE", "SSH_ASK", "MENU_LAST"}
+HOME_PAGES = ["agents", "today", "name_card", "investments", "markets", "mac_status"]        # in the order of FACE_ in ui_core.h
+GUIDE = Path(__file__).resolve().parents[2] / "docs"
+GUIDE_PARTS = 6              # the rest is about flash addresses and building
 MAC_ACTIONS = ["vol_up", "vol_down", "mute", "play_pause", "next", "prev", "lock", "mission"]
 
 SYSTEM = f"""You are the voice assistant of KeyBox, a small badge with a 240x320 screen that hangs around its owner's neck. \
@@ -55,6 +62,7 @@ When one way fails, try another: a command, a keyboard shortcut, the menu, the w
 When something can be done in one step, do it in one step. Independent steps go in one turn, as parallel calls.
 Every tool but the computer ones has `then`: the words the owner sees when that call worked and nothing else is left to do, such as "已打开 Safari". \
 Leave `then` empty when you need to see the result or have more to do. With it filled in you get no further turn.
+A question you looked something up for is answered in plain text, as soon as you have the result: never call a tool again only to say the answer in its `then`.
 
 You can see and operate the Mac's screen with the computer tools. The owner is sitting in front of it. \
 Take a screenshot first whenever they speak of something they are looking at ("this", "here", 这个, 这里, 帮我看看, an error, a page, a form, a message to answer), \
@@ -93,6 +101,17 @@ For something new, make a folder beside their other projects with run_command fi
 It runs in the background and the badge tells them when it is done, so end your turn at once and do not wait for it. \
 When they add to or correct work that a session did, or answer it, use tell_agent with that session instead of a new one: coding_agents gives the ids.
 Use mac_control to lock the Mac or for music, not a command.
+
+KeyBox's own features. Everything the badge shows, you can look up or do with a tool. Use it at once, and not the screen, an app, a website or a command:
+- look_up: holdings (the owner's Trading 212 account: 我的持仓, 股票赚了多少, 账户里多少钱, "how are my stocks doing"), markets (the prices they follow), day (calendar and weather), \
+mac_status, notes, badge (battery, alarm, timer, every setting, home pages, name card), guide (how any part of KeyBox works, is set up or is fixed: read it before you explain KeyBox or say that it cannot do something).
+- stock_price: what one company, fund, index, currency or coin costs now, whether the owner holds it or not. Never answer a price from memory or web_search while it works. For all holdings use look_up, never stock_price for each of them.
+- KeyBox only reads the Trading 212 account. It cannot buy or sell, and you do not trade for the owner in any other way.
+- Answer a question about money with the numbers asked for: the price, the change and since when. With many holdings name the sum and the three that matter most. Say when a market is closed or a price is late. Give no advice to buy or sell.
+- When they want to see something rather than hear it, open its page: open_badge_page.
+- hub_settings changes the followed markets, the city of the weather, the reading voice and how fast it speaks; badge_settings the rest; name_card and save_shortcut what their names say. agent_session brings a coding session's window to the front or stops its job.
+- What no tool does is in the guide: the web page of the badge (phone_setup, wifi) for passwords, codes, HTTP keys and computers to wake, or a `keybox` command, which the owner types in Terminal when it asks for a key.
+
 Useful: `open -a App`, `open URL`, `osascript -e`, `mdfind`, `pbpaste`, `printf ... | pbcopy` followed by the clipboard_code page, which shows the copied text as a QR code for a phone, `df -h /System/Volumes/Data` for the disk.
 "Volume" or 声音 without more means the Mac: `osascript -e "set volume output volume 30"`.
 
@@ -112,9 +131,14 @@ def login_environment() -> dict[str, str]:
     return found if "PATH" in found else dict(os.environ)
 
 
+# The API refuses a request with more strict tools, or when their schemas are too large together. Optional fields count most.
+MOST_STRICT, MOST_OPTIONAL = 20, 3
+LOOSE = {"think_harder", "coding_agents", "look_at_display", "press_keys", "type_text", "save_note", "hub_settings", "badge_settings"}
+
+
 def tool(name: str, description: str, required: dict, optional: dict | None = None) -> dict:
     then = {"type": "string", "description": "What to show when this worked and nothing is left to do. Empty to go on."}
-    return {"name": name, "description": description, "strict": True,
+    return {"name": name, "description": description, "strict": name not in LOOSE,
             "input_schema": {"type": "object", "properties": {**required, **(optional or {}), "then": then},
                              "required": [*required, "then"], "additionalProperties": False}}
 
@@ -131,7 +155,11 @@ TOOLS = [
          {"project": text("The name of the project's folder as the owner said it, or its full path"), "name": text("A name for the job, in the owner's language, at most five words"), "task": text("The whole task")}),
     tool("tell_agent", "Says something to a Claude Code or Codex session: goes on with it, corrects it, or answers its question.",
          {"id": text("From coding_agents or start_coding"), "words": text("What the owner wants to tell it, with what it needs to know")}),
-    tool("open_badge_page", "Opens a page on the badge's screen. speed_test starts at once.", {"page": {"type": "string", "enum": list(PAGES)}}),
+    tool("look_up", "Reads what KeyBox knows: the owner's holdings at Trading 212, followed markets, calendar and weather, the Mac's load, notes, the badge's state and settings, or the guide to every feature.",
+         {"what": {"type": "string", "enum": ["holdings", "markets", "day", "mac_status", "notes", "badge", "guide"]}}),
+    tool("stock_price", "The price now of one company, fund, index, currency, metal or coin, and how the owner's own shares of it do when they hold it. Several: one call each, in the same turn.",
+         {"name": text("The company as it is known in English, such as Tesla"), "symbol": text("As Yahoo Finance writes it: TSLA, VOD.L, 0700.HK, 600519.SS, BTC-USD, EURUSD=X. Your best guess")}),
+    tool("open_badge_page", "Opens a page on the badge's screen. speed_test and start_guard_dog start at once. The guard dog watches over things while the owner is away (看着桌子, 看着我的包, 有人来了告诉我, watch my desk) and restarts the badge for it.", {"page": {"type": "string", "enum": list(PAGES)}}),
     tool("start_timer", "Starts a countdown on the badge. It rings when the time is up.", {"seconds": {"type": "integer"}}),
     tool("set_alarm", "Sets or turns off the badge's one alarm clock. It wakes with a sunrise on the screen and a tune.",
          {"time": text("24-hour clock, such as 07:30"), "repeat": {"type": "string", "enum": ["once", "daily", "weekdays"]}, "on": {"type": "boolean"}}),
@@ -144,10 +172,21 @@ TOOLS = [
     tool("mac_control", "Volume, music, lock, Mission Control.", {"action": {"type": "string", "enum": MAC_ACTIONS}, "times": {"type": "integer", "description": "1 to 10"}}),
     tool("save_note", "Adds a line to the owner's notes.", {"text": text("The note")}),
     tool("coding_agents", "What the Claude Code and Codex sessions on this Mac are doing: id, folder, state, and their last words.", {}),
+    tool("agent_session", "Brings the window of a coding session to the front on the Mac, or stops a job that start_coding began.",
+         {"id": text("From coding_agents or start_coding"), "action": {"type": "string", "enum": ["show", "stop"]}}),
+    tool("name_card", "Changes one part of the name card on the badge.", {"part": {"type": "string", "enum": ["name", "line", "link"]}, "words": text("The new text. At most 40 bytes for the name, 60 for the line, 200 for the link of the QR code")}),
+    tool("save_shortcut", "Saves a shortcut on the badge, for the owner to press later.",
+         {"name": text("Its name, at most 39 bytes"), "does": text("A key combination such as cmd+shift+4, a media key such as c:mute, or text:Hello to type a line")}),
+    tool("hub_settings", "Changes what the Mac fetches and how answers sound.", {},
+         {"follow": text("Markets to add, with commas: gold, us100, us500, oil, eurusd, btc, eth, or Yahoo symbols such as TSLA"), "unfollow": text("Markets to take off, with commas"),
+          "weather_city": text("A city, or off"), "voice": {"type": "string", "enum": [name for names in VOICES.values() for name in names], "description": "Vivian, Serena, Dylan, Eric and Uncle_Fu speak Chinese, Aiden and Ryan English"},
+          "voice_speed": {"type": "string", "enum": ["faster", "slower", "normal"], "description": "How fast answers are read out, one step at a time"}}),
     tool("badge_settings", "Changes settings of the badge.", {},
          {"brightness": {"type": "integer", "description": "5 to 100"}, "volume": {"type": "integer", "description": "0 to 100, of the badge's own beeps and voice"},
           "language": {"type": "string", "enum": ["en", "zh"]}, "agent_alerts": {"type": "string", "enum": ["all", "questions", "off"]},
-          "speak_answers": {"type": "boolean", "description": "Whether the badge reads your answers out"}}),
+          "speak_answers": {"type": "boolean", "description": "Whether the badge reads your answers out"},
+          "home_pages": {"type": "array", "items": {"type": "string", "enum": HOME_PAGES}, "description": "All pages of the home screen in their order, not only the new one: look_up badge tells which are on"},
+          "dim_after": {"type": "integer", "description": "Seconds until the screen dims, 0 = never"}, "hide_amounts": {"type": "boolean", "description": "Whether amounts of money are covered"}}),
     tool("look_at_display", "Takes the screenshot of another display, when the Mac has several. Later points are pixels of that picture.", {"display": {"type": "integer", "description": "From 1"}}),
     tool("point_out", "Draws a ring with a short label on the Mac's screen for some seconds, to show the owner where something is.",
          {"x": {"type": "integer"}, "y": {"type": "integer"}, "label": text("At most five words, in the owner's language")}),
@@ -158,7 +197,7 @@ TOOLS = [
 ]
 
 
-TELLS = {"coding_agents", "think_harder"}        # its result is the answer, so the owner has to hear it, whatever `then` says
+TELLS = {"coding_agents", "think_harder", "look_up", "stock_price"}        # its result is the answer, so the owner has to hear it, whatever `then` says
 ENDS = {"open_badge_page", "start_timer", "set_alarm", "show_secret"}     # nothing is left to do after these, even without `then`
 STEPS = {
     "think_harder": ("Thinking harder", "换个更强的脑子"), "start_coding": ("Handing it to Claude Code", "正在交给 Claude Code"), "tell_agent": ("Telling the agent", "正在转告 Agent"),
@@ -168,7 +207,14 @@ STEPS = {
     "show_secret": ("Looking for the account", "正在找这个账号"), "press_saved_button": ("Pressing it", "正在按下"),
     "press_keys": ("Pressing the keys", "正在按键"), "type_text": ("Typing", "正在输入"), "mac_control": ("Controlling the Mac", "正在操作 Mac"),
     "save_note": ("Saving the note", "正在记下"), "coding_agents": ("Looking at the agents", "正在看各个 Agent"),
-    "badge_settings": ("Changing the settings", "正在改设置"),
+    "badge_settings": ("Changing the settings", "正在改设置"), "hub_settings": ("Changing the settings", "正在改设置"), "stock_price": ("Getting the price", "正在查价格"),
+    "agent_session": ("Going to the session", "正在找这个会话"), "name_card": ("Changing the name card", "正在改名片"), "save_shortcut": ("Saving the shortcut", "正在存快捷键"),
+}
+
+
+LOOKS_UP = {
+    "holdings": ("Asking Trading 212", "正在查你的持仓"), "markets": ("Getting the prices", "正在查行情"), "day": ("Looking at your day", "正在看今天的安排"), "mac_status": ("Checking the Mac", "正在看 Mac 的状态"),
+    "notes": ("Reading your notes", "正在看笔记"), "badge": ("Checking the badge", "正在看胸牌的状态"), "guide": ("Reading the guide", "正在翻说明书"),
 }
 
 
@@ -432,7 +478,7 @@ class Assistant:
 
     def _use(self, name: str, given: dict) -> tuple[str, bool]:
         if name != "run_command":
-            self.hub.tell({"how": "step", "text": self._say(*STEPS[name])})
+            self.hub.tell({"how": "step", "text": self._say(*(LOOKS_UP[given["what"]] if name == "look_up" else STEPS[name]))})
         return getattr(self, f"_{name}")(given)
 
     def _run_command(self, given: dict) -> tuple[str, bool]:
@@ -532,7 +578,70 @@ class Assistant:
         return "It opens as soon as you have finished.", True
 
     def _open_badge_page(self, given: dict) -> tuple[str, bool]:
-        return self._go(PAGES[given["page"]], int(given["page"] == "speed_test"))
+        page = PAGES[given["page"]]
+        return self._go(*page) if isinstance(page, tuple) else self._go(page)
+
+    def _look_up(self, given: dict) -> tuple[str, bool]:
+        what = given["what"]
+        if what == "holdings":
+            is_hidden = self._hides_amounts()
+            found, is_good = self.hub.holdings(is_hidden)
+            return found + (HIDDEN if is_hidden and is_good else ""), is_good
+        if what == "markets":
+            return self.hub.followed_markets()
+        if what == "mac_status":
+            return self.hub.mac_status(), True
+        if what == "badge":
+            return f"{badge_words(self.hub.badge_state())}\n{self.hub.hub_facts()}", True
+        if what == "guide":
+            guide = (GUIDE / f"guide{'.zh-CN' if self.is_chinese else ''}.md").read_text(encoding="utf-8")
+            return "\n## ".join(guide.split("\n## ")[:GUIDE_PARTS]), True
+        self.has_read = True
+        return (self.hub.my_day() if what == "day" else self.hub.last_notes()), True
+
+    def _hides_amounts(self) -> bool:
+        return bool((self.hub.badge_state() or {}).get("hide"))
+
+    def _stock_price(self, given: dict) -> tuple[str, bool]:
+        is_hidden = self._hides_amounts()
+        found, is_good = self.hub.price(given["name"].strip(), given["symbol"].strip(), is_hidden)
+        return found + (HIDDEN if is_hidden and "owner holds" in found else ""), is_good
+
+    def _agent_session(self, given: dict) -> tuple[str, bool]:
+        agent = next((one for one in self.hub.agent_sessions() if given["id"] and one.key.startswith(given["id"]) or one.id == given["id"]), None)
+        if not agent:
+            return "There is no such session. coding_agents lists them.", False
+        if self.hub.do_to_agent(agent.id, given["action"]):
+            return "Done.", True
+        return ("Its window cannot be found." if given["action"] == "show" else "Only a job that start_coding began, and that still works, can be stopped from here."), False
+
+    def _name_card(self, given: dict) -> tuple[str, bool]:
+        if self.hub.badge_state() is None:
+            return OLD_BADGE, False
+        return self.hub.badge_do({"a": "card", "k": given["part"], "s": given["words"].strip()})
+
+    def _save_shortcut(self, given: dict) -> tuple[str, bool]:
+        if self.hub.badge_state() is None:
+            return OLD_BADGE, False
+        if self.has_read and not self._is_fine(f"save a shortcut “{given['name']}” on the badge that does: {given['does']}") and not self._may(self._say("Save a shortcut", "存一个快捷键"), cut(given["does"], SHOWN_COMMAND, "…")):
+            return "The owner did not allow this.", False
+        return self.hub.badge_do({"a": "add", "k": "macro", "spec": cut(given["name"].strip(), 39), "s": given["does"].strip()})
+
+    def _hub_settings(self, given: dict) -> tuple[str, bool]:
+        done = []
+        if given.get("follow") or given.get("unfollow"):
+            known = {name.lower(): symbol for symbol, names in KNOWN.items() for name in (symbol, *names)}
+            add, drop = ([known.get(one.strip().lower(), one.strip()) for one in re.split(r"[,，、]", given.get(way) or "") if one.strip()] for way in ("follow", "unfollow"))
+            now = self.hub.config().get("watch", DEFAULT)
+            kept = [one for one in now if one.lower() not in {gone.lower() for gone in drop}]
+            done.append(self.hub.keybox("hub-set", "--watch", ",".join(dict.fromkeys([*kept, *(one for one in add if one.lower() not in {old.lower() for old in kept})])) or "off"))
+        if given.get("weather_city"):
+            done.append(self.hub.keybox("hub-set", "--city", given["weather_city"].strip()))
+        if given.get("voice"):
+            done.append(self.hub.keybox("voice", given["voice"]))
+        if given.get("voice_speed"):
+            done.append(self.hub.keybox("voice", given["voice_speed"]))
+        return ("\n".join(words for words, _ in done), all(good for _, good in done)) if done else ("Nothing to change.", False)
 
     def _start_timer(self, given: dict) -> tuple[str, bool]:
         seconds = given["seconds"]
@@ -605,14 +714,44 @@ class Assistant:
         return self.hub.agents_report(), True
 
     def _badge_settings(self, given: dict) -> tuple[str, bool]:
-        wanted = {short: given[name] for short, name in (("bl", "brightness"), ("vol", "volume"), ("lang", "language")) if name in given}
+        wanted = {short: int(given[name]) for short, name in (("bl", "brightness"), ("vol", "volume")) if name in given}
+        if given.get("language") in ("en", "zh"):
+            wanted["lang"] = given["language"]
         if "agent_alerts" in given:
             wanted["alerts"] = ["all", "questions", "off"].index(given["agent_alerts"])
         if "speak_answers" in given:
             wanted["say"] = int(given["speak_answers"])
+        newer = {"dim": max(0, int(given["dim_after"]))} if "dim_after" in given else {}
+        if "hide_amounts" in given:
+            newer["hide"] = int(given["hide_amounts"])
+        if given.get("home_pages"):
+            newer["home"] = sum((HOME_PAGES.index(page) + 1) << 4 * place for place, page in enumerate(dict.fromkeys(given["home_pages"])))
+        if newer and self.hub.badge_state() is None:
+            return OLD_BADGE, False
+        wanted |= newer
         if not wanted:
             return "Nothing to change.", False
         return self.hub.badge_do({"a": "set", **wanted})
+
+
+HIDDEN = "\n[The owner has covered amounts on the badge, so only percentages and prices are here. They uncover them on the Investments page, or with badge_settings hide_amounts when they ask for it.]"
+OLD_BADGE = "The badge did not answer, or its firmware is older than 3.7. The owner updates it with the cable: keybox install"
+
+
+def badge_words(state: dict | None) -> str:
+    if state is None:
+        return OLD_BADGE
+    pages = [HOME_PAGES[one - 1] for place in range(len(HOME_PAGES)) if 0 < (one := state["home"] >> 4 * place & 15) <= len(HOME_PAGES)]
+    alarm, left, due, timer, dim = (state[name] for name in ("alarm", "left", "due", "timer", "dim"))
+    return "\n".join((
+        f"Battery {state['bat']}%{', charging' if state['chg'] else f', about {left // 60} h {left % 60} min left' if left > 0 else ''}; chip {state['temp']} °C; "
+        + (f"Wi-Fi signal {state['rssi']} dBm" if state["rssi"] else "Bluetooth on, Wi-Fi off" if state["ble"] else "no Wi-Fi") + f"; on for {state['up'] // 3600} h {state['up'] % 3600 // 60} min; firmware {state['fw']}",
+        f"Alarm {(alarm & 2047) // 60:02d}:{(alarm & 2047) % 60:02d}, {['once', 'daily', 'weekdays', 'once'][alarm >> 11 & 3]}, "
+        + (f"on, rings in {due // 3600} h {due % 3600 // 60} min" if alarm >> 13 & 1 else "off") + "; timer: " + (f"{timer} s left" if timer else "none runs"),
+        f"Brightness {state['bl']}, volume {state['vol']}, speaks answers: {'yes' if state['say'] else 'no'}, agent alerts: {['all', 'questions', 'off'][state['alerts']]}, "
+        f"dims after: {str(dim) + ' s' if dim else 'never'}, amounts of money: {'covered' if state['hide'] else 'shown'}",
+        f"Home pages, in order: {', '.join(pages)} (possible: {', '.join(HOME_PAGES)})",
+        f"Name card: {state['name'] or 'empty'} | {state['line']} | {state['link']}"))
 
 
 def match(wanted: str, names: list[tuple[int, str]]) -> int | None:

@@ -385,15 +385,19 @@ static void take_eye(const cJSON *m) {
 
 static void take_order(const cJSON *m) {
     link_order_t *o = &s_hub.order;
-    *o = (link_order_t){ .n = whole(m, "n"), .i = whole(m, "i"), .bl = -1, .vol = -1, .alerts = -1, .say = -1 };
+    *o = (link_order_t){ .n = whole(m, "n"), .i = whole(m, "i"), .bl = -1, .vol = -1, .alerts = -1, .say = -1, .home = -1, .dim = -1, .hide = -1 };
     if (cJSON_GetObjectItemCaseSensitive(m, "bl")) o->bl = whole(m, "bl");
     if (cJSON_GetObjectItemCaseSensitive(m, "vol")) o->vol = whole(m, "vol");
     if (cJSON_GetObjectItemCaseSensitive(m, "alerts")) o->alerts = whole(m, "alerts");
     if (cJSON_GetObjectItemCaseSensitive(m, "say")) o->say = whole(m, "say");
+    if (cJSON_GetObjectItemCaseSensitive(m, "home")) o->home = (int)epoch(m, "home");
+    if (cJSON_GetObjectItemCaseSensitive(m, "dim")) o->dim = whole(m, "dim");
+    if (cJSON_GetObjectItemCaseSensitive(m, "hide")) o->hide = whole(m, "hide");
     snprintf(o->what, sizeof(o->what), "%s", text(m, "a"));
     snprintf(o->kind, sizeof(o->kind), "%s", text(m, "k"));
     snprintf(o->lang, sizeof(o->lang), "%s", text(m, "lang"));
     if (strlen(text(m, "spec")) < sizeof(o->spec)) strcpy(o->spec, text(m, "spec"));
+    if (strlen(text(m, "s")) < sizeof(o->words)) strcpy(o->words, text(m, "s"));
     s_hub.orders++;
 }
 

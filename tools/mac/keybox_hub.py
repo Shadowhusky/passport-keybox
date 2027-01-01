@@ -24,11 +24,13 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import keybox_settings
+import keybox_markets
 import keybox_today
 import keybox_tools
 import keybox_coder
 from keybox_assistant import MODEL, Assistant, login_environment
 import keybox_eye
+import keybox_voice
 from keybox_eye import Helper
 from keybox_agents import AgentWatch, one_line
 from keybox_bridge import HID_HELPER, KBHID_LINE, BridgeState, KeyInjector, find_keybox_serial_port, load_or_make_token, make_handler
@@ -50,6 +52,8 @@ ACTIONS = {"vol_up", "vol_down", "mute", "play_pause", "next", "prev", "lock", "
 NEEDS_TRUST = {"play_pause", "next", "prev", "lock"}
 TOOLS = {"clip": keybox_tools.clipboard, "stats": keybox_tools.stats}
 GUARD = {"on": "on guard", "off": "off duty", "move": "something moves in the room", "noise": "there is a noise in the room"}
+NOTES_SHOWN = 3000        # characters of the newest notes, for the assistant
+HERE = Path(__file__).resolve().parent
 DRY_RUN = os.environ.get("KEYBOX_DRY_RUN")
 
 
@@ -466,6 +470,11 @@ class Hands:
         reply = self._ask_badge({"a": "names", "k": kind})
         return [(int(slot), str(name)) for slot, name in reply["l"]] if reply and reply.get("ok") else None
 
+    def badge_state(self) -> dict | None:
+        """Nothing when the badge is silent, or its firmware is older than 3.7."""
+        reply = self._ask_badge({"a": "state"})
+        return reply["l"] if reply and reply.get("ok") and isinstance(reply.get("l"), dict) else None
+
     def badge_do(self, message: dict) -> tuple[str, bool]:
         reply = self._ask_badge(message)
         if not reply:
@@ -480,6 +489,42 @@ class Hands:
 
     def save_note(self, text: str) -> None:
         self.hub._note(text)
+
+    def holdings(self, is_hidden: bool) -> tuple[str, bool]:
+        return self.hub.markets.tell_holdings(is_hidden)
+
+    def price(self, name: str, symbol: str, is_hidden: bool) -> tuple[str, bool]:
+        return self.hub.markets.tell_price(name, symbol, is_hidden)
+
+    def followed_markets(self) -> tuple[str, bool]:
+        return self.hub.markets.tell_watched()
+
+    def my_day(self) -> str:
+        return self.hub.today.words()
+
+    def mac_status(self) -> str:
+        now = keybox_tools.stats()
+        return f"Processor {now['cpu']}% busy, memory {now['mem']}% used, {now['disk']} GB of the disk free. Busiest, in % of the whole Mac: " + ", ".join(f"{one['name']} {one['cpu']}%" for one in now["top"])
+
+    def last_notes(self) -> str:
+        path = keybox_today.notes_path(self.config())
+        return f"{path}\n{path.read_text(encoding='utf-8')[-NOTES_SHOWN:]}" if path.exists() else "There are no notes yet."
+
+    def hub_facts(self) -> str:
+        status, config = self.hub.status(), self.config()
+        return "\n".join((
+            f"On the Mac: types for the badge: {'allowed' if status['can_type'] else 'not allowed (Accessibility)'}; sees the screen: {'allowed' if status.get('sees_screen') else 'not allowed (Screen & System Audio Recording)'}; "
+            f"answers questions of Claude Code from the badge: {'on' if status.get('answers') else 'off (keybox agents on)'}; calendar: {status['calendar']}",
+            f"Voice: {status.get('voice') or 'macOS'} (Chinese {keybox_voice.chosen(config, 'zh')}, English {keybox_voice.chosen(config, 'en')}), speed {keybox_voice.speed(config):g}; weather city: {config.get('place') or 'none'}; "
+            f"Trading 212 key: {'set' if keybox_markets.load_key() else 'none'}; followed markets: {', '.join(config.get('watch', keybox_markets.DEFAULT)) or 'none'}"))
+
+    def keybox(self, *words: str) -> tuple[str, bool]:
+        """The command line changes the settings, so there is one place that checks them."""
+        done = subprocess.run([sys.executable, str(HERE / "keybox_cli.py"), *words], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        return (done.stdout.strip() or done.stderr.strip())[-600:], done.returncode == 0
+
+    def do_to_agent(self, key: str, action: str) -> bool:
+        return self.hub.do_to_agent(key, action)
 
     def agents_report(self) -> str:
         with self.hub.agents_lock:
@@ -663,12 +708,11 @@ class Hub:
             self.windows[agent.pid] = window_of(agent.pid)
         return ("r" if agent.text else "") + ("w" if self.windows.get(agent.pid) else "") + ("x" if agent.is_job and agent.st == "work" else "")
 
-    def _act(self, link, key: str, action) -> None:
+    def do_to_agent(self, key: str, action) -> bool:
         with self.agents_lock:
             agent = self.agents.agents.get(key)
             wants = {"read": "r", "show": "w", "stop": "x"}.get(action)
             is_good = bool(agent and wants and wants in self._can(agent))
-            text = self.agents.detail_message(key, False)["text"] if is_good else ""
         try:
             if is_good and action == "show":
                 is_good = bool(DRY_RUN) or subprocess.run(["/usr/bin/open", self.windows[agent.pid]], timeout=10).returncode == 0
@@ -677,6 +721,12 @@ class Hub:
         except (OSError, subprocess.SubprocessError):
             is_good = False
         say(f"{action if wants else 'unknown'}, for an agent: {'done' if is_good else 'not possible'}")
+        return is_good
+
+    def _act(self, link, key: str, action) -> None:
+        is_good = self.do_to_agent(key, action)
+        with self.agents_lock:
+            text = self.agents.detail_message(key, False)["text"] if is_good else ""
         link.send({"t": "did", "a": "act", "ok": is_good})
         if is_good and action == "read":
             recording = Recording("ask")

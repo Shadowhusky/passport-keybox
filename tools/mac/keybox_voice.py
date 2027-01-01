@@ -1,6 +1,9 @@
 """Answers spoken on the badge. The voice is made on this Mac: by Qwen3-TTS after `keybox voice install`, by macOS until then."""
 from __future__ import annotations
+import array
 import itertools
+import math
+import operator
 import re
 import struct
 import subprocess
@@ -25,6 +28,8 @@ AHEAD_S = 0.42              # for a badge that does not tell what it has played
 PIECES_S = 66               # to a link that can lose them: twice as fast as they play
 GONE_S = 6.0                # nothing played for so long: nobody listens
 IDLE_S = 90                 # the engine takes memory, and is back within a second
+PACE = 1.3                  # the voices of Qwen3-TTS take their time
+SLOWEST, FASTEST, STEP = 0.8, 1.5, 0.15          # what the owner can choose on top of that
 PART = 240                  # one breath of the engine, which keeps its tone best over whole paragraphs
 
 
@@ -90,6 +95,51 @@ def parts(text: str) -> list[str]:
 def chosen(config: dict, tongue: str) -> str:
     name = config.get(f"voice_{tongue}")
     return name if name in VOICES[tongue] else VOICES[tongue][0]
+
+
+def speed(config: dict) -> float:
+    wanted = config.get("voice_speed")
+    return min(FASTEST, max(SLOWEST, wanted)) if isinstance(wanted, (int, float)) else 1.0
+
+
+class Pace:
+    """Plays speech faster or slower at the same pitch: pieces of 40 ms, joined where their waves match."""
+    SEQUENCE, OVERLAP, SEEK = 640, 128, 240
+
+    def __init__(self, factor: float) -> None:
+        self.step = factor * (self.SEQUENCE - self.OVERLAP)
+        self.waiting = array.array("h")
+        self.tail: array.array | None = None
+        self.skip = 0.0
+
+    def _best(self) -> int:
+        """Where the sound goes on most like the end of the piece before."""
+        def likeness(at: int, every: int) -> float:
+            there = self.waiting[at:at + self.OVERLAP:every]
+            return sum(map(operator.mul, self.tail[::every], there)) / math.sqrt(sum(map(operator.mul, there, there)) + 1)
+        near = max(range(0, self.SEEK, 4), key=lambda at: likeness(at, 4))
+        return max(range(max(0, near - 3), min(self.SEEK, near + 4)), key=lambda at: likeness(at, 1))
+
+    def _joined(self, at: int) -> array.array:
+        return array.array("h", ((old * (self.OVERLAP - n) + new * n) // self.OVERLAP for n, (old, new) in enumerate(zip(self.tail, self.waiting[at:at + self.OVERLAP]))))
+
+    def more(self, samples: bytes) -> bytes:
+        self.waiting.frombytes(samples)
+        made = array.array("h")
+        while len(self.waiting) >= max(self.SEEK + self.SEQUENCE, int(self.skip + self.step) + 1):
+            at = self._best() if self.tail else 0
+            made += self._joined(at) if self.tail else self.waiting[:self.OVERLAP]
+            made += self.waiting[at + self.OVERLAP:at + self.SEQUENCE - self.OVERLAP]
+            self.tail = self.waiting[at + self.SEQUENCE - self.OVERLAP:at + self.SEQUENCE]
+            self.skip += self.step
+            del self.waiting[:int(self.skip)]
+            self.skip %= 1
+        return made.tobytes()
+
+    def end(self) -> bytes:
+        if self.tail and len(self.waiting) >= self.OVERLAP:
+            return (self._joined(0) + self.waiting[self.OVERLAP:]).tobytes()
+        return (self.tail or self.waiting).tobytes()
 
 
 class Voice:
@@ -169,11 +219,13 @@ class Voice:
         text = speakable(text)
         if not text:
             return
-        made, source = 0, self._made_here if ENGINE.exists() else self._made_by_macos
+        made, source, factor = 0, self._made_here if ENGINE.exists() else self._made_by_macos, speed(keybox_today.load_config())
+        pace = Pace(factor * (PACE if source == self._made_here else 1))
         try:
             for part in source(text, stop):
                 made += len(part)
-                yield part
+                yield pace.more(part)
+            yield pace.end()
         except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as error:
             self.note(f"The voice stopped: {type(error).__name__}: {error}")
             self.close()

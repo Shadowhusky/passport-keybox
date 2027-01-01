@@ -294,14 +294,22 @@ int home_faces(void) {
     return n;
 }
 
+int home_pages(void) { return home_packed(); }
+
+void home_set_pages(int packed) {
+    int before = home_faces();
+    s_home = packed;
+    store_set_home(packed);
+    int more = home_faces() - before;
+    for (int i = 0; i < g_ui.back_top; i++) if (g_ui.back[i] == PG_HOME && g_ui.back_sel[i] >= before) g_ui.back_sel[i] += more;   // the same row of the menu
+}
+
 static void home_toggle(int face, uint32_t now) {
     int packed = 0, n = 0, before = home_faces();
     for (int i = 0; i < before; i++) if (home_face(i) != face) packed |= (home_face(i) + 1) << (4 * n++);
     if (n == before) packed |= (face + 1) << (4 * n++);
     if (!n) { ui_toast(T("One page has to stay", "至少要留一页"), true, now); return; }
-    s_home = packed;
-    store_set_home(packed);
-    for (int i = 0; i < g_ui.back_top; i++) if (g_ui.back[i] == PG_HOME && g_ui.back_sel[i] >= before) g_ui.back_sel[i] += n - before;   // the same row of the menu
+    home_set_pages(packed);
 }
 
 static void fill_home_pages(List *l) {

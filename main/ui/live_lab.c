@@ -71,6 +71,8 @@ void lab_timer_start(int seconds) {
     s_tmr.since_ms = clock_ms();
 }
 
+int lab_timer_left(void) { return s_tmr.countdown && s_tmr.running ? (int)((timer_left(clock_ms()) + 999u) / 1000u) : 0; }
+
 static void timer_key(int kind, int btn, uint32_t now) {
     if (s_tmr.alarm) { audio_kit_morse_stop(); timer_reset(); return; }
     if (kind == KB_ACT_LONG) {

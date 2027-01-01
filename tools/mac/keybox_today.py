@@ -22,6 +22,10 @@ WEATHER_RETRY = 60
 WEATHER_OLD = 3 * 3600
 RAIN_AHEAD = 12 * 3600
 
+SKY = {0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "freezing fog", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle", 56: "freezing drizzle", 57: "freezing drizzle",
+       61: "light rain", 63: "rain", 65: "heavy rain", 66: "freezing rain", 67: "freezing rain", 71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains",
+       80: "light showers", 81: "showers", 82: "heavy showers", 85: "snow showers", 86: "heavy snow showers", 95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail"}
+
 
 def load_config() -> dict:
     try:
@@ -142,6 +146,25 @@ class Today:
         now = time.time()
         return "ok", [{"at": e["at"], "end": e["end"], "name": cut(" ".join(e["name"].split()), 90, "…"), "where": cut(" ".join(e["where"].split()), 60, "…")}
                       for e in found.get("events", []) if e["end"] > now][:4]
+
+    def words(self) -> str:
+        """The same for the assistant."""
+        def when(at: float) -> str:
+            return time.strftime("%a %H:%M", time.localtime(at))
+
+        state, events = self.calendar()
+        lines = {"off": ["The calendar is off. The owner turns it on in Terminal with: keybox hub-set --calendar on"], "denied": ["macOS does not let KeyBox read the calendar (System Settings, Privacy & Security, Calendars)."]}.get(
+            state, [f"Calendar, the next events until the end of tomorrow, at most four: {'' if events else 'none'}"])
+        lines += [f"- {when(one['at'])} to {when(one['end'])}: {one['name']}{', ' + one['where'] if one['where'] else ''}" for one in events]
+        sky = self._weather
+        if "lat" not in self.config:
+            lines.append("No city is set for the weather.")
+        elif not sky or time.time() - self._weather_at > WEATHER_OLD:
+            lines.append("The weather service has not answered yet.")
+        else:
+            lines.append(f"Weather in {self.config.get('place') or self.config.get('city')} at {when(self._weather_at)}: {SKY.get(sky['code'], 'unknown sky')}, {sky['temp']} °C now, {sky['low']} to {sky['high']} °C today, "
+                         + (f"rain from {when(sky['rain'])}" if sky["rain"] else "it rains or snows now" if sky["code"] >= 51 else "no rain expected in the next 12 hours"))
+        return "\n".join(lines)
 
     def message(self) -> dict:
         state, events = self.calendar()
