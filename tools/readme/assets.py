@@ -123,10 +123,10 @@ def gallery(lang):
 
 WIRING = {
     "en": dict(mac="YOUR MAC", link=["USB cable or", "encrypted Wi-Fi"],
-               badge="BADGE", keys=["Bluetooth", "keyboard"], any="COMPUTER", cloud="CLAUDE API", key=["only with", "your own key"],
+               badge="BADGE", keys=["Bluetooth", "keyboard"], any="COMPUTER", cloud="AI MODEL", key=["only with", "your own key"],
                does=["Claude Code, Codex", "speech, calendar", "keybox hub"], shows=["agents, day", "2FA, passwords", "remote, tools"], types=["codes appear as", "if you typed them"], asks=["thinks for the", "voice assistant"]),
     "zh": dict(mac="你的 Mac", link=["数据线，或者", "加密的 Wi-Fi"],
-               badge="胸牌", keys=["蓝牙", "键盘"], any="任意电脑", cloud="CLAUDE API", key=["填了自己的", "Key 才会用"],
+               badge="胸牌", keys=["蓝牙", "键盘"], any="任意电脑", cloud="AI 模型", key=["填了自己的", "Key 才会用"],
                does=["Claude Code、Codex", "语音转文字、日程", "keybox hub"], shows=["AI 状态、日程", "验证码、密码", "遥控、小工具"], types=["自动输入验证码", "和快捷键"], asks=["给语音助手", "动脑子"]),
 }
 

@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 #define KB_FW_NAME     "Passport KeyBox"
-#define KB_FW_VERSION  "3.7.0"
+#define KB_FW_VERSION  "3.8.0"
 
 // Deferred requests posted to main application task (from serial task, button callback or timers)
 enum {

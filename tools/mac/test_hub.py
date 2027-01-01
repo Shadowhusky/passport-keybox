@@ -312,6 +312,52 @@ class FakeClaude:
         return {"type": "text", "text": text}
 
 
+class FakeChat:
+    """A service that speaks the chat format of OpenAI. Its keys start with good."""
+
+    def __init__(self) -> None:
+        self.script: list = []
+        self.asked: list[dict] = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if not self.headers["Authorization"].startswith("Bearer good"):
+                    return self.reply(401, json.dumps({"error": {"message": "no such key"}}).encode())
+                if "tools" not in request:
+                    return self.reply(200, fake.stream({"content": "run"}))
+                fake.asked.append(request)
+                given = fake.script.pop(0) if fake.script else {"content": "ready"}
+                self.reply(*given) if isinstance(given, tuple) else self.reply(200, fake.stream(given))
+
+            def reply(self, code: int, raw: bytes) -> None:
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def stream(message: dict) -> bytes:
+        """In small pieces, as the real ones do it."""
+        deltas = [{"role": "assistant", "content": None}]
+        deltas += [{"reasoning_content": part} for part in ("Let me ", "see.")]
+        deltas += [{"content": part} for part in re.findall(r".{1,5}", message.get("content", ""))]
+        for place, (name, given) in enumerate(message.get("calls", [])):
+            words = given if isinstance(given, str) else json.dumps(given)
+            deltas.append({"tool_calls": [{"index": place, "id": f"{name}:{place}", "type": "function", "function": {"name": name, "arguments": ""}, "extra_content": {"mark": place}}]})
+            deltas += [{"tool_calls": [{"index": place, "function": {"arguments": part}}]} for part in (words[:7], words[7:])]
+        chunks = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}], "usage": None} for delta in deltas] + [{"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}]
+        return (": keep-alive\n\n" + "".join(f"data: {json.dumps(one)}\n\n" for one in chunks) + "data: [DONE]\n\n").encode()
+
+
 class HubRun:
     def __init__(self, home: Home, usb: Path) -> None:
         with socket.socket() as one, socket.socket() as two:
@@ -612,8 +658,9 @@ def test_harmless() -> None:
     check("which commands the badge always asks about", not wrong, "; ".join(wrong))
 
 
-def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
-    claude, made = run.claude, home.folder / "made"
+def with_a_key(run: HubRun, home: Home, badge: Badge) -> tuple:
+    """Turns the assistant on, and gives the ways to speak to it and to watch it."""
+    claude = run.claude
     key = home.folder / ".config" / "keybox" / "anthropic.key"
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("sk-ant-test\n")
@@ -631,6 +678,21 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     def said(how: str, timeout: float = 15) -> dict | None:
         return badge.wait("said", lambda m: how in (m.get("how"), m.get("err")), timeout=timeout)
 
+    def world(**given) -> None:
+        (home.folder / "eye.json").write_text(json.dumps({"under": {"role": "AXButton", "label": "Reply", "app": "Mail"}, "focus": {"app": "Mail", "role": "AXTextArea"}, **given}))
+
+    def did() -> list[dict]:
+        log = home.folder / "eye.log"
+        lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        log.unlink(missing_ok=True)
+        return lines
+
+    return speak, said, world, did
+
+
+def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
+    claude, made, key = run.claude, home.folder / "made", home.folder / ".config" / "keybox" / "anthropic.key"
+    speak, said, world, did = with_a_key(run, home, badge)
     touch = claude.call("run_command", command=f"touch {made}", purpose="Makes a file")
     began = time.monotonic()
     speak([touch], [claude.words("The file is there.")])
@@ -697,15 +759,6 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     badge.send(t="may", n=may["n"], ok=True, shown=True)
     time.sleep(1)
     check("a cancelled question cannot be answered", made.exists())
-    def world(**given) -> None:
-        (home.folder / "eye.json").write_text(json.dumps({"under": {"role": "AXButton", "label": "Reply", "app": "Mail"}, "focus": {"app": "Mail", "role": "AXTextArea"}, **given}))
-
-    def did() -> list[dict]:
-        log = home.folder / "eye.log"
-        lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        log.unlink(missing_ok=True)
-        return lines
-
     world()
     speak([claude.hand("screenshot")], [claude.hand("left_click", coordinate=[480, 270]), claude.hand("type", text="Hello")], [claude.words("Written.")])
     picture, spot = badge.wait("eye"), badge.wait("eye", lambda m: "d" not in m)
@@ -799,6 +852,93 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     speak((401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}))
     check("a refused key is told", said("key"))
     key.unlink()
+
+
+def test_other_models(run: HubRun, home: Home, badge: Badge) -> None:
+    speak, said, world, did = with_a_key(run, home, badge)
+    chat, folder, made = FakeChat(), home.folder / ".config" / "keybox", home.folder / "made-too"
+    before = (folder / "hub.json").read_text() if (folder / "hub.json").exists() else "{}"
+
+    def use(provider: str, key: str) -> None:
+        (folder / f"{provider}.key").write_text(key)
+        (folder / "hub.json").write_text(json.dumps({**json.loads(before), "ai_provider": provider, "ai_base": chat.url}))
+
+    def script(*answers) -> None:
+        chat.script[:], chat.asked[:] = answers, []
+        speak()
+
+    use("deepseek", "good")
+    touch = {"command": f"touch {made}", "purpose": "Makes a file", "then": ""}
+    script({"content": "One moment", "calls": [("run_command", touch)]}, {"content": "<think>hm</think>The file is there."})
+    done = said("done")
+    check("another model does the work", done and done["text"] == "The file is there." and made.exists() and chat.asked[0]["model"] == "deepseek-flash" and chat.asked[0]["reasoning_effort"] == "low")
+    last = chat.asked[-1]["messages"]
+    check("its own message goes back to it whole", last[-2] == {"role": "assistant", "content": "One moment", "reasoning_content": "Let me see.", "tool_calls": [
+        {"type": "function", "function": {"name": "run_command", "arguments": json.dumps(touch)}, "id": "run_command:0", "extra_content": {"mark": 0}}]} and last[-1]["role"] == "tool" and last[-1]["tool_call_id"] == "run_command:0")
+    names = [one["function"]["name"] for one in chat.asked[0]["tools"]]
+    check("it gets every tool once, and the hands", len(names) == len(set(names)) and {"run_command", "left_click", "screenshot"} <= set(names) and "web_search" not in names)
+
+    world()
+    script({"calls": [("screenshot", {})]}, {"calls": [("left_click", {"coordinate": [480, 270]}), ("type", {"text": "Hello"})]}, {"content": "Written."})
+    done, last, steps = said("done"), chat.asked[-1]["messages"], [one["do"] for one in did()]
+    check("it works on the screen", done and [one for one in steps if one in ("click", "type", "end")] == ["click", "type", "end"], str((done, steps)))
+    check("and sees the picture after its steps", [one["role"] for one in last[-4:]] == ["assistant", "tool", "tool", "user"] and last[-1]["content"][0]["type"] == "image_url" and "Controls" in last[-2]["content"])
+    script({"calls": [("left_click", {"coordinate": [0.5, 0.3]}), ("left_click", '{"coordinate": [480'), ("no_such_tool", {})]}, {"content": "Sorry."})
+    said("done")
+    told = [one["content"] for one in chat.asked[-1]["messages"][-3:]]
+    check("a call that makes no sense presses nothing", not any(one["do"] == "click" for one in did()) and "whole numbers" in told[0] and "valid JSON" in told[1] and "no tool" in told[2], str(told))
+    script({"calls": [("think_harder", {"then": ""})]}, {"content": "Thought."})
+    said("done")
+    check("with pictures it stays with the model that sees", chat.asked[-1]["model"] == "deepseek-flash" and chat.asked[-1]["reasoning_effort"] == "high")
+    use("kimi", "good")
+    script({"calls": [("think_harder", {"then": ""})]}, {"content": "Thought."})
+    said("done")
+    check("another provider begins anew, and has a stronger model", len(chat.asked[0]["messages"]) == 2 and chat.asked[-1]["model"] == "kimi-k3.1-pro" and "max_completion_tokens" in chat.asked[-1])
+    script((429, json.dumps({"error": {"type": "exceeded_current_quota_error", "message": "Account balance is insufficient"}}).encode()))
+    check("an empty account is told", said("credit"))
+    script((503, b"{}"), {"content": "Here again."})
+    done = said("done")
+    check("a busy moment is tried once more", done and done["text"] == "Here again.")
+    use("kimi", "wrong")
+    script()
+    check("a wrong key is told", said("key"))
+    (folder / "hub.json").write_text(before)
+
+
+def test_setup() -> None:
+    import keybox_models
+    folder, chat = Path(tempfile.mkdtemp(prefix="keybox-setup-test-")), FakeChat()
+    config = folder / ".config" / "keybox"
+
+    def keybox(*words: str, given: str) -> subprocess.CompletedProcess:
+        code = (f"import sys, keybox_cli, keybox_models as m\nfrom dataclasses import replace\nm.PROVIDERS['kimi'] = replace(m.PROVIDERS['kimi'], bases=('{chat.url}/x', '{chat.url}'))\n"
+                "keybox_cli.find_vid_port = lambda: None\nkeybox_cli.bridge_status = lambda: {}\nkeybox_cli.main()")
+        return subprocess.run([sys.executable, "-c", code, *words], input=given, capture_output=True, text=True, cwd=HERE, timeout=40, env={**os.environ, "HOME": str(folder)})
+
+    def settings() -> dict:
+        return json.loads((config / "hub.json").read_text())
+
+    wrong = keybox("ai", "kimi", given="bad\n")
+    check("a key that does not work is not kept", wrong.returncode == 1 and not (config / "kimi.key").exists() and "bad" not in wrong.stdout, wrong.stdout + wrong.stderr)
+    done = keybox("ai", "kimi", given="good key\n")
+    check("one that works is, for its owner only", done.returncode == 0 and (config / "kimi.key").stat().st_mode & 0o777 == 0o600 and settings()["ai_provider"] == "kimi" and "good key" not in done.stdout, done.stdout + done.stderr)
+    done = keybox("ai", "strong", given="")
+    check("the strong model can be used always", settings().get("ai_model") == "kimi-k3.1-pro", done.stdout + done.stderr)
+    done = keybox("ai", "other", given=f"{chat.url}\n\nmy-model\n")
+    check("without a key a local one refuses like any other", done.returncode == 1 and settings()["ai_provider"] == "kimi")
+    done = keybox("ai", "other", given=f"{chat.url}\ngood\nmy-model\n")
+    check("a model of one's own", done.returncode == 0 and settings()["ai_model"] == "my-model" and settings()["ai_sees"] is False, done.stdout + done.stderr)
+    check("no key goes out unencrypted", keybox("ai", "other", given="http://example.com/v1\n").returncode == 1)
+    keybox("ai", "off", given="")
+    check("off deletes the key", not (config / "other.key").exists() and (config / "kimi.key").exists())
+    shutil.rmtree(config)
+    all_steps = keybox("setup", given="2\ns\n2\ngood\n\nn\nn\n")
+    check("the whole setup, in Chinese, without a badge", all_steps.returncode == 0 and "5/5" in all_steps.stdout and "好了" in all_steps.stdout and settings()["ai_provider"] == "kimi" and settings()["lang"] == "zh", all_steps.stdout + all_steps.stderr)
+    shutil.rmtree(folder)
+    words = {(401, "x"): "key", (400, "Please pass a valid API key"): "key", (402, "x"): "credit", (429, "You exceeded your current quota"): "credit", (429, "您的账户已欠费"): "credit",
+             (429, "Rate limit reached"): "busy", (503, "x"): "busy", (404, "no such model"): "failed", (400, "context too long"): "failed"}
+    lost = [one for one, problem in words.items() if keybox_models.problem_of(*one) != problem]
+    check("what the services say when they refuse", not lost, str(lost))
 
 
 def test_reach() -> None:
@@ -1341,7 +1481,7 @@ def main() -> None:
     if "--vector" in sys.argv:
         show_vector()
         return
-    parts = sys.argv[1:] or ["speech", "replies", "ssh", "assistant", "rest"]        # each can run in its own process, at the same time
+    parts = sys.argv[1:] or ["speech", "replies", "ssh", "assistant", "models", "rest"]        # each can run in its own process, at the same time
     began = time.monotonic()
     folder = Path(tempfile.mkdtemp(prefix="keybox-hub-test-"))
     home = Home(folder)
@@ -1378,6 +1518,9 @@ def main() -> None:
             test_ssh(run, home, badge)
         if "assistant" in parts:
             test_assistant(run, home, badge)
+        if "models" in parts:
+            test_other_models(run, home, badge)
+            test_setup()
         if "rest" in parts:
             test_harmless()
             test_settings()

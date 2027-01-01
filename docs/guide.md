@@ -21,7 +21,9 @@ Other hold actions are written at the bottom of each page.
 
 **Bluetooth:** open Bluetooth settings on the computer, choose **KeyBox** and allow it. The link icon at the top of the badge turns black.
 
-**Your Mac, for agents, speech and the day:** plug the badge in once, then keep the hub running.
+**Everything at once:** plug the badge in and run `keybox setup`. It asks step by step: the badge, Wi-Fi, the voice assistant, calendar and weather, the hub. It shows what is set already, so you can run it again to change one thing. `./setup.sh` starts it by itself, and so does the first `keybox hub`.
+
+**Or one by one.** Your Mac, for agents, speech and the day: plug the badge in once, then keep the hub running.
 
 ```bash
 keybox link-mac          # once, with the cable: pairs the badge with this Mac
@@ -55,23 +57,37 @@ UP and DOWN flip through the pages, then the menu. You choose the pages: **Setti
   - Whoever holds the badge can answer. Leave this off if other people carry it around.
 - **Today**: the time, your next events, and when rain starts. Five minutes before an event the badge tells you. Both parts are off until you turn them on: `keybox hub-set --calendar on` and `keybox hub-set --city London`.
 - **Pass**: your name, one line and a QR code. Fill it in on the web page, or with `keybox pass --name "Sam Lee" --line "Makes things" --link https://example.com`.
-- **Voice assistant**: hold OK on the home screen, say what you want in Chinese or English, let go. Claude does it: "open GitHub and start a five minute timer", "which app uses the most memory", "show me the code for GitHub", "turn on the desk lamp", "what are my agents doing", "type: see you at three", "note: send the contract by Friday". Hold OK on the answer to go on. Up or Down stops it.
-  - Turn it on with `keybox hub-set --ai-key`, which asks for an [Anthropic API key](https://platform.claude.com) and keeps it in `~/.config/keybox/anthropic.key`. `--ai-key off` removes it. It uses Claude Haiku 5.5.
+- **Voice assistant**: hold OK on the home screen, say what you want in Chinese or English, let go. The assistant does it: "open GitHub and start a five minute timer", "which app uses the most memory", "show me the code for GitHub", "turn on the desk lamp", "what are my agents doing", "type: see you at three", "note: send the contract by Friday". Hold OK on the answer to go on. Up or Down stops it.
+  - **Choose its model** with `keybox ai`. It opens the page where you make a key, tries the key with one short question, and keeps it in `~/.config/keybox`, where only you can read it. `keybox ai off` turns the assistant off and deletes the key of the model in use.
+
+    | | Usual model | For hard requests | |
+    |---|---|---|---|
+    | `keybox ai claude` | claude-haiku-5-5 | claude-sonnet-5-6 | KeyBox is made and tested with it. The only one with its own web search |
+    | `keybox ai deepseek` | deepseek-flash | deepseek-v4-pro | The strong one cannot see pictures, so work on the screen stays with the usual one, which then thinks longer |
+    | `keybox ai kimi` | kimi-k3.2-flash | kimi-k3.1-pro | Keys of kimi.ai and kimi.com both work |
+    | `keybox ai qwen` | qwen3.8-flash | qwen4-max | Keys of Singapore and Beijing both work |
+    | `keybox ai glm` | glm-5.3-flash | glm-5.4 | Keys of z.ai and bigmodel.cn both work |
+    | `keybox ai openai` | gpt-6-luna | gpt-6.1-terra | |
+    | `keybox ai gemini` | gemini-3.5-flash-lite | gemini-helium | |
+    | `keybox ai other` | your choice | the same | Anything that speaks the chat format of OpenAI. For Ollama and LM Studio on your Mac, take a model that can use tools and give it a context of at least 32,000 tokens |
+
+    - A new choice counts from the next request, without a restart. `keybox ai model NAME` takes another model of the same company.
+    - The others get the same tools as Claude, and the same questions on the badge before anything dangerous. How well they find their way on the screen differs: watch the first few jobs.
   - **It sees the screen and works on it**: "what does this error mean", "fill in this form with my name and order it", "show me where I move the Dock", "look it up on Wikipedia and write one sentence about it in a new document". It takes a picture of the screen when the request needs one, then clicks, types and scrolls. A red frame and a line at the bottom of the Mac's screen say what it is doing, and the badge shows the screen in miniature with a red cross where it clicks.
     - You come first: move the mouse, click, press Esc twice, or press UP or DOWN on the badge, and it stops. Hold OK and speak to correct it ("no, the other one") or to let it go on.
     - It asks on the badge before it presses anything that sends, deletes, buys, publishes or allows something, and before Return in a chat with people. That check goes by the words on the button, so a button with only a picture can slip through: watch it when it matters.
     - It never types into password fields, never answers macOS's own permission questions, and password managers are left out of the pictures.
     - macOS asks once whether the program that runs the hub (your terminal) may record the screen: switch it on, choose Later when macOS wants to quit it, and ask the assistant again. `keybox hub-status` shows whether it is allowed.
-    - Everything else that is visible on the screen is in the picture that goes to Anthropic. Close what they should not see.
+    - Everything else that is visible on the screen is in the picture that goes to the company of your model. Close what they should not see.
   - **It knows the rest of KeyBox**: "how are my stocks doing", "what does Tesla cost", "what's next in my calendar", "how much battery does the badge have", "put Investments on the home screen", "follow Bitcoin", "guard my desk", "change the line on my name card", "how do I add a 2FA code". For the last kind it reads this guide.
     - Holdings come from your Trading 212 account, other prices from Yahoo Finance. It reads and never trades. With **Hide amounts** on, it gets and tells only prices and percentages.
-  - When a request is hard or something goes wrong, it hands over to Claude Sonnet by itself, and stays with it until the conversation ends. Sonnet makes fewer detours and costs 10 to 20 times as much. Say "think hard" or "用强模型" to have it from the start. `keybox hub-set --ai-model strong` uses it always, `fast` goes back. With the fast model, a job on the screen costs about one US cent or less.
+  - When a request is hard or something goes wrong, it hands over to the stronger model by itself, and stays with it until the conversation ends. That one makes fewer detours and costs more: Claude Sonnet 10 to 20 times as much as Haiku. Say "think hard" or "用强模型" to have it from the start. `keybox ai strong` uses it always, `keybox ai fast` goes back. With Claude Haiku, a job on the screen costs about one US cent or less.
   - **It works on its own and only asks about what is dangerous**: deleting, `sudo`, `git push`, publishing, sending, buying, anything with keys or passwords. Then the badge shows the whole command and waits: OK runs it, Up or Down does not, and after a minute the answer is no.
-    - A fixed list decides the clear cases. For the rest, Claude has a second look: it gets your words and the step, not what the assistant has read, and when it has doubts or does not answer, you are asked. It is a good judge, not a perfect one. Keep a backup of what matters.
+    - A fixed list decides the clear cases. For the rest, the usual model has a second look: it gets your words and the step, not what the assistant has read, and when it has doubts or does not answer, you are asked. It is a good judge, not a perfect one. Keep a backup of what matters.
   - **Coding goes to Claude Code**: "fix the login page in my shop project", "add a dark mode", "tell the shop session to run the tests again". It starts a session in that project, in the background and in Claude Code's own auto mode. The badge lists it, and tells you when it is finished or has a question.
     - It needs Claude Code on the Mac, and you must have opened that project (or the folder around it) in Claude Code once. It uses your Claude Code account, not the API key.
     - It changes the project itself. When another session is at work there, it takes a copy of its own (a git worktree). `claude attach` opens the session on the Mac.
-  - Your Mac turns the speech into text by itself (macOS 26). The text, the results of commands, the names it had to look up, the folders of your Claude Code and Codex projects, its pictures of the screen, and your holdings, events or notes when you ask about them, go to Anthropic. The badge's login codes and passwords, and the recordings, do not.
+  - Your Mac turns the speech into text by itself (macOS 26). The text, the results of commands, the names it had to look up, the folders of your Claude Code and Codex projects, its pictures of the screen, and your holdings, events or notes when you ask about them, go to the company of the model you chose. The badge's login codes and passwords, and the recordings, do not.
   - The badge reads the answer out, and moves with the voice. OK stops it. Turn it off in Settings, Speak answers, or say "don't read your answers out"; at volume 0 it stays quiet too.
     - `keybox voice install` puts a natural voice on your Mac: a download of about 2.5 GB, for Macs with Apple silicon and Apple's command line tools (`xcode-select --install`). Until then macOS speaks. The voice is made on your Mac, takes about 1.6 GB of memory while it is in use, and leaves again after a minute and a half of quiet.
     - `keybox voice` lists the voices, `keybox voice try` plays them on the Mac, `keybox voice Serena` chooses one. Chinese and English each have their own. Too slow or too fast? Say so, or run `keybox voice faster`, `slower` or `normal`.

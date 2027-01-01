@@ -64,32 +64,26 @@ KeyBox 把它们搬到你胸前的牌子上，谁要你拍板，它就响一声�
 
 ```bash
 git clone https://github.com/Shadowhusky/passport-keybox.git && cd passport-keybox
-./setup.sh           # 准备好 keybox 命令
-keybox install       # 先备份胸牌，再把 KeyBox 装到原厂系统旁边
+./setup.sh
 ```
 
-然后和 Mac 配对，让 hub 一直开着：
-
-```bash
-keybox link-mac
-keybox hub
-```
+插上胸牌，跟着提示走完五步就行：先备份胸牌，再把 KeyBox 装到原厂系统旁边；连上 Wi-Fi；给语音助手选一个模型；最后启动 hub，也就是 Mac 上和胸牌通信的小程序。拿不准就直接回车。以后想改，随时运行 `keybox setup`。
 
 原厂系统还在。想换回去，在胸牌的“设置”里选；想再回来，运行 `keybox toolbox`；不想要了，`keybox uninstall`。
 
 > [!WARNING]
 > 千万别对这块胸牌运行 `idf.py flash`，它会把原厂系统盖掉。`keybox install` 会先检查胸牌，对不上就不动手。
 
-**想用语音助手？** 运行 `keybox hub-set --ai-key`，填上你自己的 Anthropic API Key。不填也行，按住说话就是语音打字，在 Mac 本地完成。胸牌会把回答念出来：运行 `keybox voice install` 换上自然的声音，不想听就在设置里关掉。
+**语音助手用哪家的模型，你来选：** DeepSeek、Kimi、通义千问、智谱 GLM、Claude、OpenAI、Gemini，或者用 Ollama、LM Studio 在自己的 Mac 上跑。想换就运行 `keybox ai`。KeyBox 一直是用 Claude 开发和测试的，其他几家是新加的。不填 Key 也行，按住说话就是语音打字，在 Mac 本地完成。胸牌会把回答念出来：运行 `keybox voice install` 换上自然的声音，不想听就在设置里关掉。
 
 ## 它们怎么连
 
-<img src="docs/images/wiring.zh.png" alt="胸牌通过数据线或加密的 Wi-Fi 连接你的 Mac，对其他电脑来说它是一个蓝牙键盘。只有填了自己的 Key，Mac 才会连接 Claude API。" width="100%">
+<img src="docs/images/wiring.zh.png" alt="胸牌通过数据线或加密的 Wi-Fi 连接你的 Mac，对其他电脑来说它是一个蓝牙键盘。只有填了自己的 Key，Mac 才会连接你选的 AI 模型。" width="100%">
 
 ## 先说清楚
 
 - **当家门钥匙保管。** 密码和验证码都加密了，但解密的钥匙也在同一块芯片里，谁拿到胸牌谁就能用。别让它当你唯一的两步验证。
-- **哪些东西会发出去：** 开了语音助手，你说的话、命令结果和需要的截图会发给 Anthropic。录音，还有胸牌里的验证码和密码，都不会。问到你的投资时，持仓也会一起发过去；不问就只留在 Mac 上。你关注的市场、你问到的公司，价格会向 Yahoo Finance 查询，但不会透露你持有什么。
+- **哪些东西会发出去：** 开了语音助手，你说的话、命令结果和需要的截图会发给你选的那家模型公司。录音，还有胸牌里的验证码和密码，都不会。问到你的投资时，持仓也会一起发过去；不问就只留在 Mac 上。你关注的市场、你问到的公司，价格会向 Yahoo Finance 查询，但不会透露你持有什么。
 - **复制不了门禁卡。** 硬件上就没有读卡的东西。
 - **其他版本的 AI Passport** 存储布局不一样，安装程序会直接跳过，不会乱写。
 - **hub 只有 Mac 版。** 在 Windows 和 Linux 上，验证码、密码、快捷键和遥控走蓝牙，照样能用。

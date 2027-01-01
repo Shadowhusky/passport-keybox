@@ -150,26 +150,22 @@ def release_port(seconds: float) -> None:
 
 
 def run_hub(port_opt: str | None) -> None:
+    if sys.stdin.isatty():
+        import keybox_setup
+        if keybox_setup.is_new():
+            keybox_setup.run(is_hub_next=True)
+            if bridge_status():
+                return
     cmd = [PYBIN, str(HERE / "keybox_hub.py")]
     os.execv(cmd[0], cmd + (["--port", port_opt] if port_opt else []))
 
 
 def set_ai_key(given: str) -> None:
-    from keybox_assistant import KEY_FILE
-    if given == "off":
-        KEY_FILE.unlink(missing_ok=True)
-        print("Voice assistant is off. Holding OK on the badge types what you say.")
-        return
-    if given:
-        raise SystemExit("Leave the key out of the command, so that it stays out of your shell history: keybox hub-set --ai-key")
-    key = (getpass.getpass("Anthropic API key (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
-    if not key.startswith("sk-ant-"):
-        raise SystemExit("That is not an Anthropic API key. It starts with sk-ant-")
-    KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    KEY_FILE.unlink(missing_ok=True)
-    with os.fdopen(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        file.write(key + "\n")
-    print("Voice assistant is on. Hold OK on the badge's home screen and say what to do.")
+    import keybox_models
+    import keybox_setup
+    if given not in ("", "off"):
+        raise SystemExit("Leave the key out of the command, so that it stays out of your shell history: keybox ai")
+    keybox_setup.ai_command(["off" if given else keybox_models.chosen()])
 
 
 def set_t212_key(given: str) -> None:
@@ -217,21 +213,42 @@ def set_watch(given: str, config: dict) -> None:
     print("Watching: " + (", ".join(names) or "nothing"))
 
 
+def set_calendar(is_on: bool, config: dict) -> None:
+    import keybox_today as today
+    if is_on:
+        app = today.CALENDAR_APP
+        source = HERE / "KeyBoxCalendar.swift"
+        # macOS asks again after every rebuild, so it is only built when it has to be.
+        if not app.exists() or app.stat().st_mtime < source.stat().st_mtime:
+            built = subprocess.run([str(today.BUILD_CALENDAR), str(app.parent)], capture_output=True, text=True)
+            if built.returncode:
+                raise SystemExit(f"The calendar helper could not be built:\n{built.stderr}")
+    today.CALENDAR_JSON.unlink(missing_ok=True)
+    config["calendar"] = is_on
+    today.save_config(config)
+    if is_on:
+        today.open_calendar_app()
+        print("Calendar is on. macOS now asks whether KeyBox Calendar may read your calendars: choose Allow Full Access.")
+    else:
+        print("Calendar is off")
+
+
 def hub_set(a: argparse.Namespace) -> None:
     import keybox_today as today
     config = today.load_config()
     if a.city is None and a.calendar is None and a.notes is None and a.ai_key is None and a.ai_model is None and a.t212_key is None and a.watch is None:
         raise SystemExit("Usage: keybox hub-set [--city CITY|off] [--calendar on|off] [--notes FILE] [--ai-key [off]] [--ai-model fast|strong|MODEL] [--t212-key [off]] [--watch NAMES|default|off]")
+    if a.ai_key is not None:
+        set_ai_key(a.ai_key)
+        config = today.load_config()
+    if a.ai_model is not None:
+        import keybox_setup
+        keybox_setup.ai_command(["model", a.ai_model])
+        config = today.load_config()
     if a.t212_key is not None:
         set_t212_key(a.t212_key)
     if a.watch is not None:
         set_watch(a.watch, config)
-    if a.ai_key is not None:
-        set_ai_key(a.ai_key)
-    if a.ai_model is not None:
-        from keybox_assistant import MODELS
-        config["ai_model"] = MODELS.get(a.ai_model.lower(), a.ai_model)
-        print(f"The assistant now thinks with {config['ai_model']}")
     if a.calendar not in (None, "on", "off"):
         raise SystemExit("--calendar is on or off")
     if a.city is not None:
@@ -251,24 +268,9 @@ def hub_set(a: argparse.Namespace) -> None:
     if a.notes is not None:
         config["notes"] = str(Path(a.notes).expanduser().absolute())
         print(f"Notes go to {config['notes']}")
-    if a.calendar == "on":
-        app = today.CALENDAR_APP
-        source = HERE / "KeyBoxCalendar.swift"
-        # macOS asks again after every rebuild, so it is only built when it has to be.
-        if not app.exists() or app.stat().st_mtime < source.stat().st_mtime:
-            built = subprocess.run([str(today.BUILD_CALENDAR), str(app.parent)], capture_output=True, text=True)
-            if built.returncode:
-                raise SystemExit(f"The calendar helper could not be built:\n{built.stderr}")
-        today.CALENDAR_JSON.unlink(missing_ok=True)
-    if a.calendar is not None:
-        config["calendar"] = a.calendar == "on"
     today.save_config(config)
-    if a.calendar == "on":
-        today.open_calendar_app()
-        print("Calendar is on. macOS now asks whether KeyBox Calendar may read your calendars: choose Allow Full Access.")
-    elif a.calendar == "off":
-        today.CALENDAR_JSON.unlink(missing_ok=True)
-        print("Calendar is off")
+    if a.calendar is not None:
+        set_calendar(a.calendar == "on", config)
 
 
 def hub_status() -> None:
@@ -287,7 +289,7 @@ def hub_status() -> None:
     print(f"Answers:  {'from the badge too' if hub.get('answers') else 'on the Mac only (keybox agents on)'}")
     print(f"Typing:   {'allowed' if hub['can_type'] else 'not allowed (System Settings, Privacy & Security, Accessibility)'}")
     print(f"Speech:   {hub['speech_model'] or 'off, no model found'}")
-    print(f"Assist:   {hub.get('assistant') or 'types what you say, no assistant (keybox hub-set --ai-key)'}")
+    print(f"Assist:   {hub.get('assistant') or 'types what you say, no assistant (keybox ai)'}")
     if hub.get("assistant"):
         print(f"Voice:    {hub.get('voice') or 'restart the hub'}{' (a natural one: keybox voice install)' if hub.get('voice') == 'macOS' else ''}")
         print(f"Screen:   {'the assistant can see it' if hub.get('sees_screen') else 'not allowed (System Settings, Privacy & Security, Screen & System Audio Recording)'}")
@@ -512,7 +514,7 @@ def build_command(a: argparse.Namespace) -> dict:
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keybox",
-        description="Passport KeyBox host CLI. Verbs: status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, ssh, hub-set, hub-status, hub-install, hub-uninstall, voice, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
+        description="Passport KeyBox host CLI. New here? keybox setup. Verbs: setup, ai, status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, ssh, hub-set, hub-status, hub-install, hub-uninstall, voice, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
     )
     p.add_argument("verb", help="Action verb")
     p.add_argument("rest", nargs="*", help="Positional arguments for that verb")
@@ -537,8 +539,8 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--city", default=None)
     p.add_argument("--calendar", default=None)
     p.add_argument("--notes", default=None)
-    p.add_argument("--ai-model", help="fast (Haiku, the default), strong (Sonnet, about 20 times the price), or a model name")
-    p.add_argument("--ai-key", nargs="?", const="", default=None, help="turns the voice assistant on: asks for an Anthropic API key; off removes it")
+    p.add_argument("--ai-model", help="the same as: keybox ai fast, strong, or model NAME")
+    p.add_argument("--ai-key", nargs="?", const="", default=None, help="asks for a new key of the assistant's provider; off removes it. Another provider: keybox ai")
     p.add_argument("--t212-key", nargs="?", const="", default=None, help="shows your Trading 212 holdings on the badge: asks for an API key; off removes it")
     p.add_argument("--watch", default=None, help="the markets on the badge, such as gold,us100,btc,TSLA")
     p.add_argument("--name", default=None)
@@ -552,6 +554,26 @@ def make_parser() -> argparse.ArgumentParser:
     return p
 
 
+def pair(port_opt: str | None) -> bool:
+    url = f"http://{detect_lan_ip()}:{BRIDGE_HTTP}"
+    return bool(send({"cmd": "config", "bridge_url": url, "bridge_token": ensure_token()}, port_opt).get("ok"))
+
+
+def change_badge(what: str, port_opt: str | None, folder: str | None, is_clearing: bool) -> None:
+    import keybox_install
+    port = port_opt or find_vid_port()
+    if not port:
+        raise SystemExit("No badge found. Plug it in with a cable that carries data and wake it up.")
+    release_port(180)
+    try:
+        if what == "install":
+            keybox_install.install(ESP_TOOL, port, folder)
+        else:
+            keybox_install.uninstall(ESP_TOOL, port, is_clearing)
+    finally:
+        release_port(0)
+
+
 def handle_extra(args: argparse.Namespace) -> str | None:
     cmd = args.verb
     if cmd == "bridge":
@@ -560,6 +582,10 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         return "done"
     if cmd == "hub":
         run_hub(args.port)
+        return "done"
+    if cmd in ("setup", "ai"):
+        import keybox_setup
+        keybox_setup.run() if cmd == "setup" else keybox_setup.ai_command(args.rest)
         return "done"
     if cmd == "agents":
         agents_command(args)
@@ -589,11 +615,9 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         keybox_import.run(args.rest, args.dry_run, lambda body: send(body, args.port))
         return "done"
     if cmd == "link-mac":
-        url = f"http://{detect_lan_ip()}:{BRIDGE_HTTP}"
-        ans = send({"cmd": "config", "bridge_url": url, "bridge_token": ensure_token()}, args.port)
-        if not ans.get("ok"):
-            raise SystemExit(f"The badge did not accept it: {ans}")
-        print(f"The badge now knows this Mac: {url}")
+        if not pair(args.port):
+            raise SystemExit("The badge did not accept it.")
+        print("The badge now knows this Mac.")
         print("Keep this running on the Mac:")
         print("   keybox hub")
         print("The badge finds it by itself, over USB or over Wi-Fi.")
@@ -653,18 +677,7 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         if failed:
             raise SystemExit(1)
     elif cmd in ("install", "uninstall"):
-        import keybox_install
-        port = args.port or find_vid_port()
-        if not port:
-            raise SystemExit("No badge found. Plug it in with a cable that carries data and wake it up.")
-        release_port(180)
-        try:
-            if cmd == "install":
-                keybox_install.install(ESP_TOOL, port, args.rest[0] if args.rest else None)
-            else:
-                keybox_install.uninstall(ESP_TOOL, port, args.clear)
-        finally:
-            release_port(0)
+        change_badge(cmd, args.port, args.rest[0] if args.rest else None, args.clear)
     elif cmd == "toolbox":
         port = args.port or find_vid_port()
         release_port(60)

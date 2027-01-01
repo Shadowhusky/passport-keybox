@@ -23,12 +23,13 @@ import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import keybox_models
 import keybox_settings
 import keybox_markets
 import keybox_today
 import keybox_tools
 import keybox_coder
-from keybox_assistant import MODEL, Assistant, login_environment
+from keybox_assistant import Assistant, login_environment
 import keybox_eye
 import keybox_voice
 from keybox_eye import Helper
@@ -593,7 +594,7 @@ class Hub:
 
     def hello(self) -> dict:
         return {"t": "hello", "v": 2, "mac": self.name, "epoch": int(time.time()),
-                "tz": time.localtime().tm_gmtoff // 60, "type": self.state.injector.trusted, "ai": bool(self.assistant.key)}
+                "tz": time.localtime().tm_gmtoff // 60, "type": self.state.injector.trusted, "ai": bool(self.assistant.is_on)}
 
     def send_all_to(self, link) -> None:
         with self.agents_lock:
@@ -773,7 +774,7 @@ class Hub:
                 self.recording = (link, Recording(given["to"] if given.get("to") in ("note", "ask", "reply") else "type"))
                 self.recording[1].number = given.get("n")
                 self.recording[1].say = bool(given.get("say"))
-                if given.get("say") and self.assistant.key:
+                if given.get("say") and self.assistant.is_on:
                     threading.Thread(target=self.voice.wake, daemon=True).start()
                 return
             whose, recording = self.recording or (None, None)
@@ -795,7 +796,7 @@ class Hub:
             whose, recording = self.recording or (None, None)
             if whose is link:
                 recording.add(data)
-                if recording.purpose != "ask" or not self.assistant.key:
+                if recording.purpose != "ask" or not self.assistant.is_on:
                     self.speech.listen_early(recording)
 
     def forget(self, link) -> None:
@@ -820,7 +821,7 @@ class Hub:
         while (job := self.jobs.get()) is not None:
             link, recording = job
             began = time.monotonic()
-            if recording.purpose == "ask" and self.assistant.key:
+            if recording.purpose == "ask" and self.assistant.is_on:
                 self._assist(link, recording)
                 continue
             try:
@@ -1000,7 +1001,7 @@ class Hub:
     def watch_trust(self) -> None:
         before = self.state.injector.trusted
         now = self.state.injector.check_trust()
-        facts = (now, time.localtime().tm_gmtoff, bool(self.assistant.key))
+        facts = (now, time.localtime().tm_gmtoff, bool(self.assistant.is_on))
         if facts != self.last_hello:
             is_change, self.last_hello = bool(self.last_hello), facts
             if is_change:
@@ -1027,9 +1028,9 @@ class Hub:
         model = self.speech.model
         return {"usb": self.usb.is_up, "usb_link": self.usb.is_linked, "wifi_link": bool(self.wifi), "agents": self.agents.counts(),
                 "can_type": self.state.injector.trusted, "speech_model": model.name if model else None,
-                "assistant": (self.hands.config().get("ai_model") or MODEL) if self.assistant.key else None,
+                "assistant": keybox_models.label(self.hands.config()) if self.assistant.is_on else None,
                 "voice": "Qwen3-TTS" if ENGINE.exists() else "macOS",
-                "sees_screen": keybox_eye.allowed()[0] if self.assistant.key else None,
+                "sees_screen": keybox_eye.allowed()[0] if self.assistant.is_on else None,
                 "calendar": self.today.message()["cal"], "weather": "wx" in self.today.message(), "weather_error": self.today.weather_error,
                 "city": bool(self.today.config.get("city")), "answers": keybox_settings.is_on()}
 
@@ -1111,7 +1112,7 @@ def main() -> None:
             (http.serve_forever, (5.0,)), (hub.markets.run, (stop,))]
     if not args.no_serial:
         jobs.append((hub.usb.run, ()))
-    if hub.assistant.key:
+    if hub.assistant.is_on:
         say("Voice assistant is on: hold OK on the badge and say what to do")
         if not keybox_eye.allowed()[0]:
             say("It cannot see the screen yet. Ask it something about the screen: macOS then asks whether this program may record the screen.")

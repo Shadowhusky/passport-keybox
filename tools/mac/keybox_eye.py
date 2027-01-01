@@ -170,7 +170,7 @@ class Eye:
         if "cursor" in found:
             message["x"], message["y"] = (int(one * self.scale) for one in found["cursor"])
         self.show(message)
-        facts = [f"In front: {found['app']}" + (f", window \"{found['title'][:120]}\"" if found["title"] else "")]
+        facts = [f"In front: {found['app']}" + (f", window \"{found['title'][:120]}\"" if found["title"] else "") + f". The picture has {found['w']} x {found['h']} pixels."]
         if found["displays"] > 1:
             facts.append(f"This is display {found['display']} of {found['displays']}.")
         if found.get("hidden"):

@@ -998,10 +998,10 @@ static const char *what_failed(const char *how, const char **why) {
     if (strcmp(how, "silence") == 0) { *why = T("Hold OK while you speak, about a hand away.", "说话时一直按住确定键，离嘴一掌远。"); return BIG("Heard nothing", "没听清"); }
     if (strcmp(how, "model") == 0) { *why = T("Run keybox hub on the Mac: it says how to get it.", "在 Mac 上看 keybox hub 的提示，按提示下载。"); return BIG("No model", "缺语音模型"); }
     if (strcmp(how, "link") == 0) { *why = T("Run keybox hub on the Mac, on the same Wi-Fi or by cable.", "在 Mac 上运行 keybox hub，用同一个 Wi-Fi 或数据线。"); return BIG("No Mac", "没连上 Mac"); }
-    if (strcmp(how, "key") == 0) { *why = T("Anthropic did not accept the key. Set a new one: keybox hub-set --ai-key", "Anthropic 不接受这个密钥。换一个：keybox hub-set --ai-key"); return BIG("Key refused", "密钥无效"); }
-    if (strcmp(how, "credit") == 0) { *why = T("Add credit to the Anthropic account and try again.", "给 Anthropic 账户充值后再试。"); return BIG("No credit", "余额不足"); }
-    if (strcmp(how, "busy") == 0) { *why = T("Try again in a minute.", "过一分钟再试。"); return BIG("Claude busy", "Claude 正忙"); }
-    if (strcmp(how, "net") == 0) { *why = T("The Mac could not reach Claude. Try again.", "Mac 连不上 Claude，请再试一次。"); return BIG("No internet", "Mac 没有网络"); }
+    if (strcmp(how, "key") == 0) { *why = T("The assistant's API key does not work. On the Mac run: keybox ai", "语音助手的 API 密钥用不了。在 Mac 上运行：keybox ai"); return BIG("Key refused", "密钥无效"); }
+    if (strcmp(how, "credit") == 0) { *why = T("Add credit to the account of your API key and try again.", "给 API 密钥所属的账户充值后再试。"); return BIG("No credit", "余额不足"); }
+    if (strcmp(how, "busy") == 0) { *why = T("Try again in a minute.", "过一分钟再试。"); return BIG("Model busy", "模型正忙"); }
+    if (strcmp(how, "net") == 0) { *why = T("The Mac could not reach the model. Try again.", "Mac 连不上模型服务，请再试一次。"); return BIG("No internet", "Mac 没有网络"); }
     if (strcmp(how, "gone") == 0) { *why = T("It was answered on the Mac, or the session has ended.", "已经在 Mac 上回答了，或者会话已经结束。"); return BIG("Too late", "晚了一步"); }
     *why = s_talk.sending ? T("Your answer did not get through. Try again.", "回答没有送到，请再试一次。") : s_talk.ask ? T("The assistant got stuck. Try again.", "助手没能完成，请再试一次。") : T("The Mac could not write it down. Try again.", "Mac 没能转成文字，请再试一次。");
     return BIG("Did not work", "没有成功");

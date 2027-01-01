@@ -1,4 +1,4 @@
-"""The voice assistant: what somebody said to the badge, done by Claude with this Mac and the badge as its tools."""
+"""The voice assistant: what somebody said to the badge, done by Claude or another model with this Mac and the badge as its tools."""
 from __future__ import annotations
 import difflib
 import functools
@@ -12,19 +12,18 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import keybox_coder
+import keybox_models
 from keybox_guard import JUDGE, is_dangerous, is_harmless, reads_content
 from keybox_link import cut, hides_something
 from keybox_markets import DEFAULT, KNOWN
+from keybox_models import Refused
 from keybox_voice import VOICES
 from keybox_eye import AGENTS, LOOKS, NOT_RUN, TERMINALS, TOOLSET, Eye, NotAllowed, Taken
 
-KEY_FILE = Path.home() / ".config" / "keybox" / "anthropic.key"
-MODEL = "claude-haiku-5-5"
-MODELS = {"fast": MODEL, "strong": "claude-sonnet-5-6"}
 STRONG = re.compile(r"(强|聪明|厉害)一?点?的?模型|(好好|仔细|认真)想|strong(er)? model|think (hard|harder|carefully)", re.I)
 KEEP_S = 300                 # what was said before counts for this long
 MAX_MESSAGES = 120
-MAX_TOKENS = 70_000          # of a conversation that goes on with the next request
+MOST_TOKENS = 70_000         # of a conversation that goes on with the next request
 MAX_TURNS = 100
 STRUGGLES = 3                # failed steps, after which the strong model takes over
 STRAYS = 15                  # turns, likewise
@@ -237,33 +236,31 @@ class Assistant:
         self.jump: dict | None = None
         self.is_chinese = False
         self.pressed: set[tuple[str, int]] = set()
-        self._client = None
-        self._client_key = ""
+        self._brain = None
+        self._brain_is = None
         self.eye = Eye(self._may, self._is_fine, self._show, self._say, hub.eye_helper())
-        self.model = MODEL
         self.is_hard = False
         self.failures = 0
         self.said: list[str] = []
         self.tokens = 0
         self.results: list[dict] = []
 
-    @property
-    def key(self) -> str:
-        try:
-            return KEY_FILE.read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
+    def brain(self):
+        """The model that the settings name, or nothing while there is no key."""
+        config = self.hub.config()
+        provider = keybox_models.chosen(config)
+        now = provider, keybox_models.read_key(provider), *(config.get(name) for name in ("ai_base", "ai_model", "ai_sees"))
+        if now != self._brain_is:
+            self._brain, self._brain_is, self.messages = keybox_models.connect(config), now, []
+        return self._brain
 
-    def client(self):
-        import anthropic
-        key = self.key
-        if not self._client or key != self._client_key:
-            self._client, self._client_key = anthropic.Anthropic(api_key=key, timeout=30.0, max_retries=1), key
-        return self._client
+    @property
+    def is_on(self) -> bool:
+        provider = keybox_models.chosen(self.hub.config())
+        return bool(keybox_models.read_key(provider))
 
     def warm_up(self) -> None:
-        if self.key:
-            self.client()
+        if self.brain():
             login_environment()
 
     # What the badge says while a request is under way
@@ -295,18 +292,16 @@ class Assistant:
         return answer.get("ok") is True
 
     def _is_fine(self, what: str) -> bool:
-        """A second look by Claude at what the rules leave open. It knows only the owner's words, not what this conversation has read. Without an answer the owner is asked."""
-        import anthropic
+        """A second look by the model at what the rules leave open. It knows only the owner's words, not what this conversation has read. Without an answer the owner is asked."""
         self._check()
         words = "\n".join(f"- {one}" for one in self.said[-4:])
         try:
             with self._in_touch():
-                reply = self.client().messages.create(model=MODEL, max_tokens=10, system=JUDGE, thinking={"type": "disabled"},
-                                                      messages=[{"role": "user", "content": f"The owner said, the last line just now:\n{words}\n\nThe assistant is about to {what}"}])
-        except anthropic.APIError:
+                verdict = self._brain.judge(JUDGE, f"The owner said, the last line just now:\n{words}\n\nThe assistant is about to {what}")
+        except Refused:
             return False
         self._check()
-        is_fine = "".join(block.text for block in reply.content if block.type == "text").strip().lower().startswith("run")
+        is_fine = verdict.strip().lower().startswith("run")
         self.hub.note(f"Assistant, {'by itself' if is_fine else 'asks first'}: {what[:200]}")
         return is_fine
 
@@ -318,15 +313,15 @@ class Assistant:
 
     def handle(self, heard: list[str], stop: threading.Event) -> dict:
         """Does what was said. Returns the `said` message that ends it, or nothing when `stop` was set."""
-        import anthropic
         self.stop, self.jump, self.pressed = stop, None, set()
         self.is_chinese = bool(re.search(r"[\u4e00-\u9fff]", heard[0]))
         now = time.monotonic()
-        if now - self.last_at > KEEP_S or len(self.messages) > MAX_MESSAGES or self.tokens > MAX_TOKENS:
+        if not self.brain():
+            return {"t": "said", "ok": False, "err": "key"}
+        if now - self.last_at > KEEP_S or len(self.messages) > MAX_MESSAGES or self.tokens > MOST_TOKENS:
             self.messages, self.said, self.has_read, self.is_hard, self.tokens = [], [], False, False, 0
         self.said.append(heard[0])
         self.is_hard, self.failures = self.is_hard or bool(STRONG.search(heard[0])), 0
-        self.model = self.hub.config().get("ai_model") or MODEL
         start = len(self.messages)
         try:
             answer, is_worth_reading = self._turn(heard)
@@ -341,15 +336,9 @@ class Assistant:
             if stop.is_set():
                 return {}
             return {"t": "said", "ok": True, "how": "done", "text": self._say("You took over, so I stopped. Hold OK and tell me how to go on.", "你接手了，我先停下。按住确定键说一声，我就接着做。")}
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-            problem = "key"
-        except (anthropic.RateLimitError, anthropic.InternalServerError):
-            problem = "busy"
-        except anthropic.APIConnectionError:
-            problem = "net"
-        except anthropic.APIStatusError as error:
-            problem = "credit" if "credit" in str(error).lower() else "failed"
-            self.hub.note(f"Claude refused the request: {error.status_code} {str(error)[:200]}")
+        except Refused as refused:
+            problem = refused.problem
+            self.hub.note(f"{self._brain.name} did not answer: {refused}")
         finally:
             try:
                 self.eye.end()
@@ -386,7 +375,7 @@ class Assistant:
             if time.monotonic() > end:
                 break
             self.is_hard = self.is_hard or self.failures >= STRUGGLES or turn >= STRAYS
-            reply = self._ask_claude()
+            reply = self._ask_model()
             if reply.stop_reason == "schema_enforcement_failed":
                 continue
             self.messages.append({"role": "assistant", "content": reply.content})
@@ -403,23 +392,20 @@ class Assistant:
             results, is_finished = self._use_all(calls)
             self.messages.append({"role": "user", "content": results})
             if is_finished:
-                done = "\n".join(dict.fromkeys(call.input["then"].strip(' "') for call in calls)).strip() or "OK"
+                done = "\n".join(dict.fromkeys(call.input.get("then", "").strip(' "') for call in calls)).strip() or "OK"
                 self.messages.append({"role": "assistant", "content": done})
                 return done, False
         return self._say("This takes too long, so I stopped. Hold OK and say “go on”, or tell me what to do differently.", "步骤太多，我先停下了。按住确定键说“继续”，或者告诉我换个做法。"), True
 
-    def _ask_claude(self):
+    def _ask_model(self):
         """One answer of the model. Gives up at once when the owner does."""
-        model = MODELS["strong"] if self.is_hard and self.model == MODEL else self.model
-        with self._in_touch(), self.client().messages.stream(model=model, max_tokens=16000, system=SYSTEM, tools=TOOLS, cache_control={"type": "ephemeral"},
-                                                             output_config={"effort": "medium" if self.is_hard else "low"}, messages=self.messages) as stream:
-            for _ in stream:
-                self._check()
-                if self.eye.is_driving and self.eye.helper.taken.is_set():
-                    raise Taken
-            reply = stream.get_final_message()
-        used = reply.usage
-        self.tokens = used.input_tokens + (used.cache_read_input_tokens or 0) + (used.cache_creation_input_tokens or 0) + used.output_tokens
+        def watch() -> None:
+            self._check()
+            if self.eye.is_driving and self.eye.helper.taken.is_set():
+                raise Taken
+
+        with self._in_touch():
+            reply, self.tokens = self._brain.ask(SYSTEM, TOOLS, self.messages, self.is_hard, watch)
         return reply
 
     @contextmanager
@@ -445,7 +431,9 @@ class Assistant:
             self._check()
             is_computer = getattr(call, "toolset_name", None) == "computer"
             try:
-                if is_computer and has_failed:
+                if problem := getattr(call, "problem", ""):
+                    output, is_good = problem, False
+                elif is_computer and has_failed:
                     output, is_good = NOT_RUN, False
                 elif is_computer:
                     self.has_read = self.has_read or call.name in LOOKS
@@ -526,7 +514,7 @@ class Assistant:
         return list(dict.fromkeys([*at_work, *keybox_coder.projects()]))
 
     def _folder(self, project: str) -> Path | str:
-        """The folder that is meant, or what to tell Claude when there is none."""
+        """The folder that is meant, or what to tell the model when there is none."""
         path = Path(project).expanduser()
         if path.is_absolute():
             return path if path.is_dir() else f"There is no folder {path}."

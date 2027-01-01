@@ -64,32 +64,26 @@ You need a **FoloToy AI Passport, TRAE edition**, a Mac with Apple silicon, and 
 
 ```bash
 git clone https://github.com/Shadowhusky/passport-keybox.git && cd passport-keybox
-./setup.sh           # sets up the keybox command
-keybox install       # backs up the badge, then adds KeyBox next to the original firmware
+./setup.sh
 ```
 
-Then pair it with your Mac and leave the hub running:
-
-```bash
-keybox link-mac
-keybox hub
-```
+Plug the badge in. The setup then goes with you through five steps: it backs the badge up and adds KeyBox next to the original firmware, connects it to your Wi-Fi, lets you choose a model for the voice assistant, and starts the hub, the small program on your Mac that the badge talks to. Enter takes the suggestion. `keybox setup` runs it again at any time.
 
 The original firmware stays. Switch to it in the badge's settings, come back with `keybox toolbox`, or take KeyBox off with `keybox uninstall`.
 
 > [!WARNING]
 > Never run `idf.py flash` on this badge. It overwrites the original firmware. `keybox install` looks at the badge first and refuses if it is laid out in another way.
 
-**Want the voice assistant?** Run `keybox hub-set --ai-key` and paste your Anthropic API key. Without a key, holding OK turns your speech into text, on your Mac. The badge reads the answers out: `keybox voice install` gives it a natural voice, and Settings turns it off.
+**The voice assistant thinks with the model you choose:** Claude, DeepSeek, Kimi, Qwen, GLM, OpenAI, Gemini, or one on your own Mac through Ollama or LM Studio. `keybox ai` changes it. KeyBox is made and tested with Claude, the others are newer here. Without a key, holding OK turns your speech into text, on your Mac. The badge reads the answers out: `keybox voice install` gives it a natural voice, and Settings turns it off.
 
 ## How it fits together
 
-<img src="docs/images/wiring.en.png" alt="The badge talks to your Mac over the cable or encrypted Wi-Fi, and to any computer as a Bluetooth keyboard. The Mac talks to the Claude API only with your own key." width="100%">
+<img src="docs/images/wiring.en.png" alt="The badge talks to your Mac over the cable or encrypted Wi-Fi, and to any computer as a Bluetooth keyboard. The Mac talks to the AI model you chose only with your own key." width="100%">
 
 ## Good to know
 
 - **Treat it like a house key.** Your secrets are encrypted, but the key sits on the same chip. Someone who has the badge can use it. Don't make it your only second factor.
-- **What leaves your Mac:** with the assistant on, your words, command results and screenshots it needs go to Anthropic. Recordings and the badge's codes and passwords never do. Ask it about your investments and your holdings go along too; otherwise they stay on your Mac. Yahoo Finance is asked about the markets you follow and the companies you ask about, and never told what you hold.
+- **What leaves your Mac:** with the assistant on, your words, command results and screenshots it needs go to the company whose model you chose. Recordings and the badge's codes and passwords never do. Ask it about your investments and your holdings go along too; otherwise they stay on your Mac. Yahoo Finance is asked about the markets you follow and the companies you ask about, and never told what you hold.
 - **It can't copy door cards.** The hardware has no reader for that.
 - **Other editions of the AI Passport** store their data differently, so the installer leaves them alone.
 - **No Windows or Linux hub.** Codes, passwords, shortcuts and the remote still work there over Bluetooth.
