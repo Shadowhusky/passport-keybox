@@ -335,26 +335,60 @@ static void test_sense(void) {
     printf("[PASS] movement in a room\n");
 }
 
+static int s_warmth;                                        // of the speaker, in 1/1000 of its chirp: the case rings on by so much
+
+// One round of the microphone: the chirp, a surface at mm, something weaker at 40 cm, and noise.
+static void sonar_round(sonar_t *s, int mm, int loud, int noise) {
+    static int32_t x[SONAR_CHUNK * SONAR_FAR];
+    static uint32_t dice = 1;
+    int n = SONAR_CHUNK * s->chunks;
+    memset(x, 0, sizeof(x));
+    for (int i = 0; i < SONAR_CHIRP; i++) {
+        x[(1100 + i) % n] += s->wave[i] / 2;
+        if (mm) x[(1100 + (mm - 12) * 2 * 48 / 343 + i) % n] += s->wave[i] * loud / mm / 100;
+        x[(1100 + 112 + i) % n] += s->wave[i] / 2000;
+        x[(1100 + 18 + i) % n] += s->wave[i] * s_warmth / 2000;
+    }
+    for (int i = 0; i < n; i += SONAR_CHUNK) {
+        int16_t pcm[SONAR_CHUNK];
+        for (int k = 0; k < SONAR_CHUNK; k++) {
+            dice = dice * 1664525u + 1013904223u;
+            pcm[k] = (int16_t)(x[i + k] + (noise ? (int)((dice >> 16) % (uint32_t)(noise * 2 + 1)) - noise : 0));
+        }
+        sonar_hear(s, pcm);
+    }
+    assert(s->ready >= 0);
+}
+
 static void test_sonar(void) {
     static sonar_t s;
     static sonar_view_t v;
-    static int16_t x[SONAR_HEAR];
-    sonar_init(&s);
-    sonar_start(&s);
-    while (!sonar_work(&s, x, 200)) {}
-    assert(!sonar_view(&s, &v));
-    for (int cm = 0; cm <= 290; cm += 29) {
-        int at = 210 + cm, echo = at + (cm * SONAR_HZ * 2 + 17150) / 34300;
-        for (int i = 0; i < SONAR_HEAR; i++) x[i] = (int16_t)(i * 7919 % 41 - 20);
-        for (int i = 0; i < SONAR_CHIRP; i++) {
-            x[at + i] = (int16_t)(x[at + i] + s.wave[i] / 2);
-            if (cm) x[echo + i] = (int16_t)(x[echo + i] + s.wave[i] / 16);
+    sonar_init(&s, SONAR_FAR);
+    for (int i = 0; i < SONAR_FAR; i++) sonar_hear(&s, (int16_t[SONAR_CHUNK]){ 0 });
+    assert(!sonar_look(&s, &v) && s.ready == -1);
+    for (int mm = 500; mm <= 4700; mm += 350) {
+        for (int noise = 5; noise <= 105; noise += 100) {
+            sonar_forget(&s);
+            int steady = 0;
+            for (int i = 0; i < 30; i++) {
+                sonar_round(&s, mm, 450, noise);
+                assert(sonar_look(&s, &v));
+                if (v.is_steady) { steady++; assert(abs(v.mm - mm) <= 12); }
+            }
+            assert(steady > 10 || (noise > 5 && mm > 2000));
         }
-        sonar_start(&s);
-        while (!sonar_work(&s, x, 200)) {}
-        assert(sonar_view(&s, &v));
-        assert(abs(v.cm - cm) <= 1);
     }
+    sonar_forget(&s);
+    for (int i = 0; i < 30; i++) { sonar_round(&s, 0, 0, 5); assert(sonar_look(&s, &v) && !v.is_steady); }      // nothing there: no number that it trusts
+
+    sonar_init(&s, SONAR_FAST);
+    for (int i = 0; i < SONAR_LEARNS; i++) { s_warmth = i / 2; sonar_round(&s, 0, 0, 5); assert(sonar_hand(&s) == -1); }
+    for (int i = 0; i < 200; i++) { s_warmth = 18 + i / 2; sonar_round(&s, 0, 0, 5); assert(sonar_hand(&s) == 0); }      // nobody there, and the speaker gets warm
+    for (int mm = 140; mm <= 500; mm += 20) { sonar_round(&s, mm, 250, 5); assert(abs(sonar_hand(&s) - mm) <= 15); }
+    for (int i = 0; i < 20; i++) { sonar_round(&s, 0, 0, 5); assert(sonar_hand(&s) == 0); }
+    int seen = 0;
+    for (int i = 0; i < 300; i++) { sonar_round(&s, 260, 250, 5); seen += sonar_hand(&s) > 0; }        // a cup that was put there is no hand for long
+    assert(seen > 20 && seen < 200);
     printf("[PASS] distance by sound\n");
 }
 

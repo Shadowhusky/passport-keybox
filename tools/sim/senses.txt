@@ -143,22 +143,3 @@ tap 1
 wait 300
 shot e-cleared
 hold 2
-wall 142
-open 66 0
-wait 200
-shot f-start
-wait 3000
-shot f-sonar
-wall 264
-wait 3000
-shot f-far
-tap 2
-wait 200
-shot f-kept
-tap 2
-wall 0
-wait 3000
-shot f-things
-wall -1
-wait 4000
-shot f-deaf

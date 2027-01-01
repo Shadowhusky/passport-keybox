@@ -414,6 +414,7 @@ static void sim_alert(int st, int secs) {
     s_sim_alert.who.state = (uint8_t)st;
     if (st == AGENT_LIMIT) s_sim_alert.who.at = ep(118);
     s_sim_alert.secs = (uint32_t)secs;
+    s_sim_alert.note = false;
     snprintf(s_sim_alert.text, sizeof(s_sim_alert.text), "%s", s_lang_v ? zh[st] : en[st]);
     s_alert_n++;
 }
@@ -488,23 +489,29 @@ int senses_battery(uint8_t o[BATT_SLOTS]) {
     return BATT_SLOTS;
 }
 void senses_tick(uint32_t now) { (void)now; }
-static const int16_t *s_chirp;
-static int16_t *s_sonar;
-static int s_wall = 142, s_chirps;                  // the distance of the wall, 0 = none
-void audio_kit_sonar_start(const int16_t *chirp, int16_t *heard) { s_chirp = chirp; s_sonar = heard; }
-bool audio_kit_sonar_heard(void) {
-    static const int things[][2] = { {0, 20}, {34, 220}, {61, 420}, {88, 300}, {205, 520} };     // cm, and how much weaker than the chirp
-    if (!s_sonar || s_wall < 0) return false;
-    memset(s_sonar, 0, SONAR_HEAR * sizeof(*s_sonar));
-    for (int k = 0; k <= 5; k++) {
-        int at = 300 + (k < 5 ? things[k][0] : s_wall) * SONAR_HZ / 17150, weak = k < 5 ? things[k][1] : s_wall ? 40 + s_wall / 2 : 1 << 20;
-        for (int i = 0; i < SONAR_CHIRP; i++) s_sonar[at + i] = (int16_t)(s_sonar[at + i] + s_chirp[i] * 14 / weak);
+static sonar_t *s_sonar;
+static int s_wall = 142, s_hand, s_chirps, s_since;         // cm and mm, 0 = none; below 0 the chirp itself is not heard
+void audio_kit_sonar_start(sonar_t *s) { s_sonar = s; }
+void audio_kit_sonar_tone(int hz) { (void)hz; }
+static void sim_sonar(int ms) {
+    static const int things[][2] = { {0, 0}, {300, 20}, {640, 30}, {920, 16}, {2050, 12} };     // mm, and percent of a wall there
+    static int32_t x[SONAR_CHUNK * SONAR_FAR];
+    if (!s_sonar) return;
+    int n = SONAR_CHUNK * s_sonar->chunks;
+    for (s_since += ms; s_since >= s_sonar->chunks * 5; s_since -= s_sonar->chunks * 5) {
+        memset(x, 0, sizeof(x));
+        for (int k = 0; k <= 6 && s_wall >= 0; k++) {
+            int mm = k < 5 ? things[k][0] : k == 5 ? s_wall * 10 : s_hand, loud = k < 5 ? things[k][1] : k == 5 ? 100 : 40;
+            if (k && !mm) continue;
+            for (int i = 0; i < SONAR_CHIRP; i++) x[(1100 + (k ? mm - 12 : 0) * 2 * 48 / 343 + i) % n] += k ? s_sonar->wave[i] * loud / 100 * 9 / 2 / mm : s_sonar->wave[i] / 2;
+        }
+        for (int i = 0; i < n; i += SONAR_CHUNK) {
+            int16_t pcm[SONAR_CHUNK];
+            for (int j = 0; j < SONAR_CHUNK; j++) pcm[j] = (int16_t)(x[i + j] + (int)(fx_hash((uint32_t)(++s_chirps)) % 9u) - 4);
+            sonar_hear(s_sonar, pcm);
+        }
     }
-    s_chirps++;
-    for (int i = 0; i < SONAR_HEAR; i++) s_sonar[i] = (int16_t)(s_sonar[i] + (int)(fx_hash((uint32_t)(s_chirps * 7919 + i)) % 25u) - 12);
-    return true;
 }
-void audio_kit_sonar_next(void) {}
 bool audio_kit_sonar_stop(void) { s_sonar = NULL; return true; }
 void audio_kit_noise(uint32_t o[8]) { for (uint32_t i = 0; i < 8; i++) o[i] = fx_hash((uint32_t)(s_us / 60000) * 8u + i); }
 
@@ -582,6 +589,7 @@ static int16_t sim_voice(void) {
     return (int16_t)((v * loud + s) * 420 + hiss * 14);
 }
 static void sim_sound(int ms) {
+    sim_sonar(ms);
     if (!s_mic && !s_say) return;
     for (int i = 0; i < ms * 16; i++) {
         int16_t v = sim_voice();
@@ -766,6 +774,15 @@ int main(int argc, char **argv) {
         else if (sscanf(line, "market %d %d", &x, &y) == 2) { s_market = x; s_market_late = y; }     // MARKET_ state, ms until the answer
         else if (sscanf(line, "oldhub %d", &x) == 1) s_old_hub = x;
         else if (sscanf(line, "alert %d %d", &x, &y) == 2) { sim_alert(x, y); run(200); }
+        else if (strncmp(line, "note ", 5) == 0) {
+            sim_alert(AGENT_DONE, 0);
+            line[strcspn(line, "\n")] = 0;
+            char *words = strchr(line, '|');
+            s_sim_alert.note = true;
+            if (words) { *words++ = 0; snprintf(s_sim_alert.text, sizeof(s_sim_alert.text), "%s", words); }
+            snprintf(s_sim_alert.who.name, sizeof(s_sim_alert.who.name), "%s", line + 5);
+            run(200);
+        }
         else if (sscanf(line, "said %199s", a) == 1) { sim_said(a); run(200); }
         else if (sscanf(line, "ai %d", &x) == 1) s_ai = x;
         else if (sscanf(line, "offer %d %d", &x, &y) >= 1) { s_offer = x; s_then = strchr(line + 6, ' ') ? y : 0; s_detail_n++; run(300); }
@@ -783,6 +800,7 @@ int main(int argc, char **argv) {
         }
         else if (sscanf(line, "stir %d", &x) == 1) s_stir = x;
         else if (sscanf(line, "wall %d", &x) == 1) s_wall = x;
+        else if (sscanf(line, "hand %d", &x) == 1) s_hand = x;
         else if (sscanf(line, "later %d", &x) == 1) { s_us += (int64_t)x * 1000000; run(1000); }
         else if (strncmp(line, "ask ", 4) == 0) { sim_ask(line + 4); run(300); }
         else if (sscanf(line, "lang %d", &x) == 1) ui_set_lang(x);

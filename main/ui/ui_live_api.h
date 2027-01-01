@@ -69,6 +69,12 @@ void sonar_close(void);
 void sonar_key(int kind, int btn);
 void sonar_tick(uint32_t now_ms);
 void sonar_draw(uint32_t now_ms);
+void air_open(uint32_t now_ms);               // the air organ, the same way
+void air_close(void);
+void air_key(int kind, int btn);
+void air_tick(uint32_t now_ms);
+void air_draw(uint32_t now_ms);
+bool air_plays(void);
 void senses_live_enter(int page, int param);
 void senses_live_leave(void);
 void senses_live_key(int kind, int btn);

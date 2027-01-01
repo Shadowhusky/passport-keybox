@@ -104,6 +104,7 @@ enum {
     PG_SSH_ASK = 65,
     PG_SONAR = 66,
     PG_MARKET = 67,          // arg: 1 = the watchlist first
+    PG_AIR = 68,
 };
 
 // PG_HOME starts with full-screen faces, the ones the owner wants in the order they were turned on; the menu rows follow.

@@ -43,6 +43,7 @@ idf_component_register(
          "ui/live_ssh.c"
          "ui/live_senses.c"
          "ui/live_sonar.c"
+         "ui/live_air.c"
          "ui/live_market.c"
          "ui/assistant.c"
     INCLUDE_DIRS "." "core" "services" "ui"

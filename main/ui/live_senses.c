@@ -566,11 +566,11 @@ static void draw_vitals(uint32_t now) {
 
 // ---------- for ui_main ----------
 
-bool senses_live_owns(int page) { return (page >= PG_ALARM && page <= PG_VITALS) || page == PG_SONAR; }
-bool senses_live_busy(void) { return s_page == PG_WAKE || (s_page == PG_GUARD && s_gd.state != G_OFF); }
+bool senses_live_owns(int page) { return (page >= PG_ALARM && page <= PG_VITALS) || page == PG_SONAR || page == PG_AIR; }
+bool senses_live_busy(void) { return s_page == PG_WAKE || (s_page == PG_GUARD && s_gd.state != G_OFF) || air_plays(); }
 
 static const char *title(void) {
-    return s_page == PG_ALARM ? T("Alarm", "闹钟") : s_page == PG_GUARD ? T("Guard dog", "看门狗") : s_page == PG_SONAR ? T("Sonar", "声呐测距") : T("Vitals", "胸牌状态");
+    return s_page == PG_ALARM ? T("Alarm", "闹钟") : s_page == PG_GUARD ? T("Guard dog", "看门狗") : s_page == PG_SONAR ? T("Sonar", "声呐测距") : s_page == PG_AIR ? T("Air organ", "隔空琴") : T("Vitals", "胸牌状态");
 }
 
 static void draw(uint32_t now) {
@@ -581,6 +581,7 @@ static void draw(uint32_t now) {
     else if (s_page == PG_WAKE) draw_wake(now);
     else if (s_page == PG_GUARD) draw_guard(now);
     else if (s_page == PG_SONAR) sonar_draw(now);
+    else if (s_page == PG_AIR) air_draw(now);
     else draw_vitals(now);
     ui_end();
     s_draw_ms = now;
@@ -593,6 +594,7 @@ void senses_live_enter(int page, int param) {
     if (page == PG_ALARM) { alarm_read(); s_al.field = 0; }
     else if (page == PG_VITALS) vitals_look(s_enter_ms);
     else if (page == PG_SONAR) sonar_open();
+    else if (page == PG_AIR) air_open(s_enter_ms);
     else if (page == PG_GUARD && param == GUARD_START) guard_key(KB_ACT_TAP, KB_BTN_OK);
     else if (page == PG_GUARD && param) { guard_leave(s_enter_ms); s_gd.silent = param == GUARD_SILENT; }
     draw(s_enter_ms);
@@ -604,6 +606,7 @@ void senses_live_leave(void) {
     if (page == PG_ALARM) alarm_save();
     else if (page == PG_GUARD) guard_stop();
     else if (page == PG_SONAR) sonar_close();
+    else if (page == PG_AIR) air_close();
     else if (page == PG_WAKE) {
         if (s_wake.state == RISE) s_skipped = s_wake.due;
         if (s_wake.state == RISE && s_al.repeat == WAKE_ONCE) { s_al.on = false; s_al.changed = true; alarm_save(); }
@@ -617,6 +620,7 @@ void senses_live_key(int kind, int btn) {
     else if (s_page == PG_WAKE) wake_key(kind);
     else if (s_page == PG_GUARD) guard_key(kind, btn);
     else if (s_page == PG_SONAR) sonar_key(kind, btn);
+    else if (s_page == PG_AIR) air_key(kind, btn);
     else if (kind == KB_ACT_TAP) vitals_look(clock_ms());
     s_draw_now = true;
 }
@@ -625,6 +629,7 @@ void senses_live_tick(uint32_t now) {
     if (s_page == PG_WAKE) wake_tick(now);
     else if (s_page == PG_GUARD) guard_tick(now);
     else if (s_page == PG_SONAR) sonar_tick(now);
+    else if (s_page == PG_AIR) air_tick(now);
     else if (s_page == PG_VITALS && now - s_vi.looked > 3000u) vitals_look(now);
     uint32_t every = ui_is_dimmed() ? 1000u : s_page == PG_VITALS && now - s_enter_ms > 900u && !ui_moving() ? 1000u : 40u;
     if (s_page && (s_draw_now || now - s_draw_ms >= every)) draw(now);

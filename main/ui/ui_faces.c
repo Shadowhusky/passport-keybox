@@ -15,6 +15,7 @@
 #include <time.h>
 
 #define ALERT_MS    30000u
+#define NOTE_MS     300000u         // what the owner asked to be told stays until it is seen, and chimes three times
 #define QUIET_MS    45000u           // the hub says something every 10 s while the assistant works
 #define LONG_TURN_S 60u              // shorter turns finish without an interruption
 #define SOON_S      300              // a calendar event is announced this long before it starts
@@ -394,7 +395,7 @@ static struct { int row, y[LINK_MAX_OPTIONS + 1], h[LINK_MAX_OPTIONS + 1]; bool 
 static struct { int n; bool may, yes, words; int act; uint32_t since, seen; } s_answer;                    // under way to the Mac; act: ACT_ + 1
 
 enum { TALK_START, TALK_ON, TALK_WAIT, TALK_MAY, TALK_CHECK, TALK_DONE, TALK_FAIL };      // MAY: the assistant asks before it runs a command; CHECK: read it before it is sent
-static struct { int state, reply; bool note, ask, held, more, sending; uint32_t since, news_ms, done_ms, seq, eyes; link_said_t said; } s_talk;
+static struct { int state, reply; bool note, ask, held, more, sending, partly; uint32_t since, news_ms, done_ms, seq, eyes; link_said_t said; } s_talk;
 
 uint32_t agent_key(const char *id) {
     uint32_t h = 2166136261u;
@@ -760,13 +761,18 @@ static void pick_move(int by) {
     s_pick.row = next;
 }
 
+static bool alert_opens(void) {                            // a note that is here in full leads nowhere else
+    size_t n = strlen(s_alert.text);
+    return !s_alert_event && (!s_alert.note || (n > 3 && strcmp(s_alert.text + n - 3, "…") == 0));
+}
+
 static void draw_alert(uint32_t now) {
     if (!ui_begin_bare()) { s_draw_now = true; return; }
     int st = s_alert.who.state;
-    uint32_t band = st == AGENT_ASK || s_alert_event ? C_HOT : C_TEXT;
+    uint32_t band = st == AGENT_ASK || s_alert_event || s_alert.note ? C_HOT : C_TEXT;
     int top = 168 + ui_glide(&s_slide, 0);                       // the band comes up from below
     ui_fx(0, 168);
-    fx_dog(st == AGENT_ASK || s_alert_event ? SP_NEEDS : st == AGENT_LIMIT ? SP_LIMIT : SP_DONE, now - s_enter_ms, 84, wait_left(s_alert.who.at));
+    fx_dog(st == AGENT_ASK || s_alert_event || s_alert.note ? SP_NEEDS : st == AGENT_LIMIT ? SP_LIMIT : SP_DONE, now - s_enter_ms, 84, wait_left(s_alert.who.at));
     ui_rect(0, top, 240, 320 - top, band, 0);
     int f = ui_head_font(s_alert.who.name, 204), y = top + 6;
     y += ui_text_wrap(s_alert.who.name, 18, y, 204, f == F_M ? 2 : 1, AL_LEFT, C_INK, f);
@@ -775,13 +781,13 @@ static void draw_alert(uint32_t now) {
     if (s_alert_event) snprintf(sub, sizeof(sub), T("starts in %s", "%s后开始"), s);
     else if (st == AGENT_LIMIT) { char t[8]; hhmm(s_alert.who.at, t); snprintf(sub, sizeof(sub), T("no quota until %s", "额度用完，%s 恢复"), t); }
     else snprintf(sub, sizeof(sub), T("done after %s", "做完了，用了 %s"), s);
-    if (st != AGENT_ASK || s_alert_event) {              // red and the exclamation mark say it, the question needs the room
+    if ((st != AGENT_ASK && !s_alert.note) || s_alert_event) {              // red and the exclamation mark say it, the question needs the room
         ui_text(sub, 18, y, 204, AL_LEFT, C_INK, F_M);
         y += 24;
     }
     int step = ui_font(F_M)->line_height + (ui_lang() ? 4 : 2), room = (top + 124 - y) / step;
     if (room > 0) ui_text_wrap(s_alert.text, 18, y, 204, room, AL_LEFT, C_INK, F_M);
-    ui_text(s_alert_event ? T("Any button closes this", "按任意键关闭") : T("OK: open, UP or DOWN: close", "确定键：打开，上下键：关闭"),
+    ui_text(!alert_opens() ? T("Any button closes this", "按任意键关闭") : T("OK: open, UP or DOWN: close", "确定键：打开，上下键：关闭"),
             24, top + 128, 192, AL_CENTER, C_INK, F_XS);
     ui_end();
 }
@@ -1011,7 +1017,7 @@ static void draw_talk(uint32_t now) {
     if (s_talk.ask && s_talk.state == TALK_WAIT) { draw_working(now); return; }
     if (s_talk.state == TALK_MAY) { draw_may(now); return; }
     if (s_talk.state == TALK_CHECK) { draw_check(now); return; }
-    if (s_talk.state == TALK_DONE && strcmp(s_talk.said.how, "done") == 0) { draw_answer(now); return; }
+    if (s_talk.state == TALK_DONE && (s_talk.partly || strcmp(s_talk.said.how, "done") == 0)) { draw_answer(now); return; }
     if (s_talk.state == TALK_DONE) { draw_written(now); return; }
 
     const char *why = "", *head = s_talk.state == TALK_ON ? BIG("Listening", "在听") : s_talk.sending ? BIG("Sending", "正在发送") : s_talk.state == TALK_WAIT ? BIG("Writing", "转成文字") : BIG("Wait", "稍等");
@@ -1072,6 +1078,7 @@ static void draw(uint32_t now) {
 
 static void talk_fail(const char *how) {
     s_talk.state = TALK_FAIL;
+    s_talk.partly = false;
     snprintf(s_talk.said.how, sizeof(s_talk.said.how), "%s", how);
     s_talk.since = clock_ms();
     s_draw_now = true;
@@ -1103,7 +1110,10 @@ static void talk_open_page(void) {
 
 static void talk_hears(uint32_t now) {
     const char *how = s_talk.said.how;
-    s_talk.since = s_talk.news_ms = s_talk.done_ms = now;
+    bool goes_on = s_talk.partly && strcmp(how, "done") == 0;
+    s_talk.partly = strcmp(how, "part") == 0;
+    s_talk.since = s_talk.news_ms = now;
+    if (!goes_on && !(s_talk.partly && s_talk.state == TALK_DONE)) { s_talk.done_ms = now; s_scroll = s_shown = 0; }
     s_draw_now = true;
     if (!s_talk.said.ok) s_talk.state = TALK_FAIL;
     else if (strcmp(how, "go") == 0) talk_open_page();
@@ -1311,7 +1321,7 @@ void face_live_key(int kind, int btn) {
     } else if (s_page == PG_ALERT) {
         if (kind != KB_ACT_TAP) return;
         uint32_t key = agent_key(s_alert.who.id);
-        bool read = btn == KB_BTN_OK && !s_alert_event;
+        bool read = btn == KB_BTN_OK && alert_opens();
         ui_go_back();
         if (read) ui_open_from_item(PG_AGENT, (int)key);
     } else if (s_page == PG_TALK) {
@@ -1367,14 +1377,19 @@ void face_live_tick(uint32_t now) {
             s_aloud.since = 0;
         }
     } else if (s_page == PG_ALERT) {
-        if (now - s_enter_ms > ALERT_MS) { ui_go_back(); return; }
+        static uint8_t told;
+        uint32_t here = now - s_enter_ms;
+        if (here > (s_alert.note ? NOTE_MS : ALERT_MS)) { ui_go_back(); return; }
+        int due = here > 75000u ? 2 : here > 25000u ? 1 : 0;
+        if (due > told && s_alert.note) { ui_wake(); (void)audio_kit_chime(3); }
+        told = (uint8_t)due;
     } else if (s_page == PG_TALK) {
         g_ui.last_activity_ms = now;
         if (s_talk.state == TALK_START && audio_kit_mic_running()) { s_talk.state = TALK_ON; s_talk.since = now; }
         else if (s_talk.state <= TALK_ON && link_kind() == LINK_NONE) { audio_kit_mic_close(); talk_fail("link"); }
         else if (s_talk.state == TALK_START && now - s_talk.since > 2500u) { audio_kit_mic_close(); talk_fail("failed"); }
         else if (s_talk.state == TALK_ON && now - s_talk.since > 118000u) talk_finish(false);
-        else if (s_talk.state == TALK_WAIT || s_talk.state == TALK_MAY) {
+        else if (s_talk.state == TALK_WAIT || s_talk.state == TALK_MAY || s_talk.partly) {
             uint32_t seq = link_said(&s_talk.said), eyes = link_eye(NULL);
             if (eyes != s_talk.eyes) { s_talk.eyes = eyes; s_talk.news_ms = now; }
             if (seq != s_talk.seq) {
@@ -1403,13 +1418,13 @@ bool ui_is_busy(void) {
 
 static void interrupt(uint32_t now) {
     ui_wake();
-    (void)audio_kit_chime(s_alert.who.state == AGENT_ASK || s_alert_event ? 3 : 1);
+    (void)audio_kit_chime(s_alert.who.state == AGENT_ASK || s_alert_event || s_alert.note ? 3 : 1);
     if (ui_is_busy()) {
         char msg[96], name[52];
         ui_utf8_copy(name, sizeof(name), s_alert.who.name);
         snprintf(msg, sizeof(msg), s_alert_event ? T("Soon: %s", "快开始了：%s") : s_alert.who.state == AGENT_ASK ? T("%s asks you", "%s 在等你")
                  : s_alert.who.state == AGENT_LIMIT ? T("%s is out of quota", "%s 额度用完") : T("%s is done", "%s 做完了"), name);
-        ui_toast(msg, s_alert.who.state == AGENT_ASK, now);
+        ui_toast(s_alert.note ? s_alert.text : msg, s_alert.who.state == AGENT_ASK, now);
         return;
     }
     if (g_ui.page == PG_ALERT) { s_enter_ms = now; s_slide = 150; s_draw_now = true; return; }
@@ -1425,7 +1440,7 @@ void faces_background_tick(uint32_t now) {
         static link_alert_t a;
         s_alert_seen = link_alert(&a);
         bool ask = a.who.state == AGENT_ASK;
-        if (want != ALERTS_OFF && (ask || (want == ALERTS_ALL && a.secs >= LONG_TURN_S))) {
+        if (a.note || (want != ALERTS_OFF && (ask || (want == ALERTS_ALL && a.secs >= LONG_TURN_S)))) {
             s_alert = a;
             s_alert_event = false;
             interrupt(now);

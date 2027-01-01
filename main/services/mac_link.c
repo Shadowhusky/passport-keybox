@@ -172,6 +172,7 @@ static void take_event(const cJSON *m) {
     link_alert_t *a = &s_hub.alert;
     read_agent(m, &a->who);
     a->secs = epoch(m, "secs");
+    a->note = yes(m, "note");
     ui_utf8_copy(a->text, sizeof(a->text), text(m, "text"));
     a->who.at = (uint32_t)time(NULL);
     for (int i = 0; i < s_hub.agents; i++)
@@ -1143,7 +1144,7 @@ bool link_talk_start(int purpose, int question, bool say) {
     static const char *const to[] = { "type", "note", "ask", "reply" };
     uint8_t *piece[PIECES];
     if (!ring_pieces(piece)) return false;
-    if (!post("{\"t\":\"rec\",\"on\":true,\"to\":\"%s\",\"n\":%d%s}", to[purpose], question, say ? ",\"say\":true" : "")) {
+    if (!post("{\"t\":\"rec\",\"on\":true,\"to\":\"%s\",\"n\":%d,\"part\":true%s}", to[purpose], question, say ? ",\"say\":true" : "")) {
         for (int i = 0; i < PIECES; i++) free(piece[i]);
         return false;
     }

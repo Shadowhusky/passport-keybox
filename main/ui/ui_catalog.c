@@ -447,6 +447,7 @@ void catalog_fill(int page, MItem out[UI_MAX_ITEMS], int *out_count) {
         open_row(&l, IC_DICE, T("Dice and coin", "骰子和硬币"), PG_KEY_GEN, 3);
         open_row(&l, IC_MIC, T("Sound spectrum", "声音频谱"), PG_MIC_VIEW, 0);
         open_row(&l, IC_PIANO, T("Synth", "电子琴"), PG_SYNTH, 0);
+        open_row(&l, IC_WAVE, T("Air organ", "隔空琴"), PG_AIR, 0);
         open_row(&l, IC_WAVE, T("Morse code", "摩尔斯电码"), PG_MORSE_VIEW, 0);
         open_row(&l, IC_CHART, T("Channel meter", "信道繁忙度"), PG_RF_CHART, 0);
         open_row(&l, IC_GAME, T("Games", "游戏"), PG_GAMES_MENU, 0);

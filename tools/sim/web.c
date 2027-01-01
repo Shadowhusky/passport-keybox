@@ -8,7 +8,7 @@ static int64_t s_epoch;
 #include "wake_time.h"
 
 static uint8_t s_rgba[SCREEN_W * SCREEN_H * 4];
-static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_busy_ms, s_asleep, s_visit_ms, s_rush;
+static int s_talk_ms, s_wait_ms, s_job_ms, s_boot_ms, s_busy_ms, s_asleep, s_visit_ms, s_hand_ms, s_rush;
 
 int audio_kit_beep(int f, int d) { printf("  beep %d %d\n", f, d); s_busy_ms = d; return 1; }
 int audio_kit_chime(int k) { printf("  chime %d\n", k); s_busy_ms = 300; return 1; }
@@ -39,6 +39,8 @@ static void world(int ms) {
     if (g_ui.page != PG_GUARD) s_visit_ms = 0;
     if (s_visit_ms > 0) s_visit_ms -= ms;
     s_stir = s_visit_ms > 0 && s_visit_ms < 900 ? 70 : 0;            // somebody walks by
+    s_hand_ms = g_ui.page == PG_AIR ? (s_hand_ms + ms) % 9000 : 0;
+    s_hand = s_hand_ms > 3000 ? 300 - fx_sin((s_hand_ms - 3000) * 3 / 2) * 170 / 4096 : 0;                  // and a hand plays
     if (s_rush && g_ui.page == PG_WAKE && alarm_due_s()) s_us += (int64_t)ms * 14000;                         // five minutes of sunrise in 20 seconds
     if (s_last_request == KB_REQ_REBOOT || s_last_request == KB_REQ_BOOT_STOCK) { ui_boot_screen(); s_boot_ms = 1500; }
     if (s_last_request == KB_REQ_DEEP_SLEEP) s_asleep = 1;

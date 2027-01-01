@@ -35,7 +35,7 @@ typedef struct {
     int lat, lon;            // where the weather is, whole degrees
 } link_today_t;
 
-typedef struct { link_agent_t who; uint32_t secs; char text[204]; } link_alert_t;
+typedef struct { link_agent_t who; uint32_t secs; bool note; char text[204]; } link_alert_t;     // note: the owner asked to be told
 enum { REPLY_NONE, REPLY_SAY, REPLY_PICK, REPLY_MAY };    // how the badge can answer a session: with words, one of its options, yes or no
 enum { LINK_MAX_OPTIONS = 4 };
 typedef struct {

@@ -20,8 +20,7 @@
 #define PCM_CHUNK_SAMPLES       240u
 #define MIC_FRAME_SAMPLES       128u
 #define SAY_GIVE_UP_MS          5000u
-#define SONAR_CHUNKS            50u         // 250 ms between two chirps
-#define SONAR_VOLUME            75
+#define SONAR_VOLUME            90
 #define TONE_QUEUE_CAP          32u
 #define MORSE_TEXT_CAP          192u
 #define MORSE_TONE_HZ           740u
@@ -64,9 +63,9 @@ static uint32_t s_morse_unit_ms;
 static char s_morse_char;
 static volatile bool s_mic_req, s_mic_running, s_voice_active;
 static volatile bool s_say_req;
-static volatile bool s_sonar_req, s_sonar_busy, s_sonar_heard;
-static const int16_t *s_chirp;
-static int16_t *s_echoes;
+static volatile bool s_sonar_req, s_sonar_busy;
+static volatile int s_sonar_hz;
+static sonar_t *s_sonar;
 static uint8_t s_level[SPEC_BANDS];
 static uint32_t s_noise[8];
 
@@ -364,17 +363,15 @@ void audio_kit_say(void) {
 void audio_kit_say_stop(void) { s_say_req = false; }
 bool audio_kit_saying(void) { return s_say_req; }
 
-void audio_kit_sonar_start(const int16_t *chirp, int16_t *heard) {
+void audio_kit_sonar_start(sonar_t *sonar) {
     if (s_sonar_req || s_sonar_busy) return;
-    s_chirp = chirp;
-    s_echoes = heard;
-    s_sonar_heard = false;
+    s_sonar = sonar;
+    s_sonar_hz = 0;
     s_sonar_req = true;
     worker_wake();
 }
 
-bool audio_kit_sonar_heard(void) { return s_sonar_heard; }
-void audio_kit_sonar_next(void) { s_sonar_heard = false; }
+void audio_kit_sonar_tone(int hz) { s_sonar_hz = hz; }
 
 bool audio_kit_sonar_stop(void) {
     bool busy = true;
@@ -637,35 +634,44 @@ static bool sonar_should_run(void) {
     return run;
 }
 
-// WORKER TASK ONLY; the codec sleeps before and after. Writing and reading take turns, so the chirp always comes back after
-// the same time. That time is found by looking for the loudest part of a round, and the next recording starts just before it.
+typedef struct { uint32_t phase; float step; int32_t loud; } voice_t;
+
+// The codec plays at the chirp's volume, so the owner's volume is applied here. Chirp and tone together stay below the limit.
+static void sing(voice_t *v, int16_t *pcm, int volume) {
+    int hz = s_sonar_hz;
+    int32_t want = hz ? 11000 * volume / 100 * volume / 100 : 0;
+    float step = (float)hz * (4294967296.0f / SONAR_HZ);
+    if (hz && !v->loud) v->step = step;
+    if (hz) v->step += (step - v->step) * 0.16f;
+    if (!want && !v->loud) return;
+    uint32_t each = (uint32_t)v->step;
+    for (unsigned i = 0; i < PCM_CHUNK_SAMPLES; i++) {
+        v->loud += v->loud < want ? (want - v->loud + 255) / 256 : -((v->loud - want + 255) / 256);
+        v->phase += each;
+        int32_t a = sine_lookup(v->phase) + sine_lookup(v->phase * 2u) / 4;
+        pcm[i] = (int16_t)(pcm[i] + (a / 4 * v->loud >> 13) * 4 / 5);
+    }
+}
+
+// WORKER TASK ONLY; the codec sleeps before and after. Writing and reading take turns, so the chirp always comes back after the same time.
 static bool worker_sonar(void) {
     int16_t pcm[PCM_CHUNK_SAMPLES];
-    int from = -1, top_at = 0, top = 0;
+    voice_t voice = { 0 };
     if (!sonar_should_run()) return false;
     if (!worker_codec_open_at(SONAR_HZ)) {
         s_sonar_req = s_sonar_busy = false;
         return true;
     }
+    int volume = store_volume();
     bsp_audio_set_volume(SONAR_VOLUME);
-    for (unsigned k = 0; sonar_should_run(); k = (k + 1) % SONAR_CHUNKS) {
+    s_sonar->at = 0;
+    for (int k = 0; sonar_should_run(); k = (k + 1) % s_sonar->chunks) {
+        int from = k * (int)PCM_CHUNK_SAMPLES;
         memset(pcm, 0, sizeof(pcm));
-        if (!k) memcpy(pcm, s_chirp, SONAR_CHIRP * sizeof(pcm[0]));
+        if (from < SONAR_CHIRP) memcpy(pcm, s_sonar->wave + from, sizeof(pcm));
+        sing(&voice, pcm, volume);
         if (bsp_audio_write(pcm, sizeof(pcm)) != ESP_OK || bsp_audio_read(pcm, sizeof(pcm)) != ESP_OK) { s_sonar_req = false; break; }
-        for (unsigned i = 0; i < PCM_CHUNK_SAMPLES; i++) {
-            int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
-            if (v > top) { top = v; top_at = (int)k; }
-        }
-        int part = from < 0 ? -1 : (int)k - from;
-        if (part == 0 && s_sonar_heard) from = part = -1;           // the last one is still being looked at
-        if (part >= 0 && part < SONAR_HEAR / (int)PCM_CHUNK_SAMPLES) {
-            memcpy(s_echoes + (size_t)part * PCM_CHUNK_SAMPLES, pcm, sizeof(pcm));
-            if (part == SONAR_HEAR / (int)PCM_CHUNK_SAMPLES - 1) { s_sonar_heard = true; from = -1; }
-        }
-        if (k == SONAR_CHUNKS - 1) {
-            from = top_at ? top_at - 1 : 0;
-            top = 0;
-        }
+        sonar_hear(s_sonar, pcm);
     }
     (void)bsp_audio_sleep();
     s_sonar_busy = false;
