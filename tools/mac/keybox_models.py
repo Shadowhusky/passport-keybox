@@ -17,6 +17,7 @@ from keybox_today import CONF_DIR, load_config
 MAX_TOKENS = 16000
 SHORT_TOKENS = 2000          # of a one-word answer: some models always think first
 WAIT_S = 60
+WARM_S = 50 * 60             # Claude forgets instructions that nobody used for an hour
 LOAD_S = 300                 # a model on this Mac may have to be read from the disk first
 OWN = "other"                # a service or a program of the owner's choice
 
@@ -122,6 +123,7 @@ class Claude:
         self.about = PROVIDERS["anthropic"]
         self.name, self.model = self.about.name, model or self.about.fast
         self.client = anthropic.Anthropic(api_key=key, timeout=30.0, max_retries=1)
+        self.warm_at = -WARM_S
 
     def _refused(self, error: Exception) -> Refused:
         import anthropic
@@ -142,15 +144,34 @@ class Claude:
             raise self._refused(error) from error
         return "".join(block.text for block in reply.content if block.type == "text")
 
-    def ask(self, system: str, tools: list[dict], messages: list, is_hard: bool, watch) -> tuple:
-        """One answer, and how many tokens the conversation has now. `watch` runs all the while, and ends it by raising."""
+    @staticmethod
+    def _kept(system: str) -> list[dict]:
+        """Instructions and tools stay with Claude for an hour, so that it need not read them again for every conversation."""
+        return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+
+    def warm(self, system: str, tools: list[dict]) -> None:
+        """Gives Claude the instructions while the owner still speaks."""
         import anthropic
+        if time.monotonic() - self.warm_at < WARM_S:
+            return
+        self.warm_at = time.monotonic()
+        try:
+            self.client.messages.create(model=self.model, max_tokens=0, system=self._kept(system), tools=tools, messages=[{"role": "user", "content": "Hello"}])
+        except anthropic.APIError:
+            pass
+
+    def ask(self, system: str, tools: list[dict], messages: list, is_hard: bool, watch, words=None) -> tuple:
+        """One answer, and how many tokens the conversation has now. `watch` runs all the while, and ends it by raising. `words` gets the text as it grows."""
+        import anthropic
+        self.warm_at = time.monotonic()
         model = self.about.strong if is_hard and self.model == self.about.fast else self.model
         try:
-            with self.client.messages.stream(model=model, max_tokens=MAX_TOKENS, system=system, tools=tools, cache_control={"type": "ephemeral"},
+            with self.client.messages.stream(model=model, max_tokens=MAX_TOKENS, system=self._kept(system), tools=tools, cache_control={"type": "ephemeral"},
                                              output_config={"effort": "medium" if is_hard else "low"}, messages=messages) as stream:
-                for _ in stream:
+                for event in stream:
                     watch()
+                    if words and event.type == "text":
+                        words(event.snapshot)
                 reply = stream.get_final_message()
         except anthropic.APIError as error:
             raise self._refused(error) from error
@@ -185,6 +206,7 @@ NO_EYES = "You cannot see pictures. A screenshot gives you the names and places 
 LEFT_OUT = "[There was a picture here, which this model cannot see.]"
 EMPTY = re.compile(r"balance|quota|credit|insufficient|arrear|overdue|billing|suspended|欠费|余额|充值", re.I)
 THOUGHTS = re.compile(r"^\s*<think>.*?</think>", re.S)
+THINKS = re.compile(r"^\s*<(?:think>.*?(?:</think>|$)|t?h?i?n?k?$)", re.S)          # also while it still goes on
 
 
 def problem_of(status: int, words: str) -> str:
@@ -246,7 +268,10 @@ class Compatible:
     def _refused(self, status: int, words: str) -> Refused:
         return Refused(problem_of(status, words), f"{status} {' '.join(words.split())[:200]}".replace(self.key, "…"))
 
-    def stream(self, body: dict, watch) -> Pieces:
+    def warm(self, system: str, tools: list[dict]) -> None:
+        """These services remember instructions by themselves."""
+
+    def stream(self, body: dict, watch, words=None) -> Pieces:
         import httpx2
         body = {**body, "stream": True, "stream_options": {"include_usage": True}}
         for is_last in (False, True):
@@ -265,6 +290,8 @@ class Compatible:
                             raise self._refused(code if isinstance(code, int) else 500, json.dumps(error, ensure_ascii=False))
                         has_begun = True
                         pieces.add(chunk)
+                        if words and (said := THINKS.sub("", pieces.message["content"]).strip()):
+                            words(said)
                 return pieces
             except Refused as refused:
                 if is_last or has_begun or refused.problem != "busy":
@@ -285,14 +312,15 @@ class Compatible:
             return self.model
         return self.model if self.about.strong in self.about.blind and has_pictures(messages) else self.about.strong
 
-    def ask(self, system: str, tools: list[dict], messages: list, is_hard: bool, watch) -> tuple:
+    def ask(self, system: str, tools: list[dict], messages: list, is_hard: bool, watch, words=None) -> tuple:
         """One answer in Claude's form, and how many tokens the conversation has now."""
         model = self._model(messages, is_hard)
         sees = self.sees and model not in self.about.blind
-        functions = [{"type": "function", "function": {"name": one["name"], "description": one["description"], "parameters": one["input_schema"]}} for one in tools if "input_schema" in one] + COMPUTER
+        functions = [{"type": "function", "function": {"name": one["name"], "description": one["description"], "parameters": one["input_schema"]}} for one in tools if "input_schema" in one]
+        functions += COMPUTER if any(one.get("type", "").startswith("computer") for one in tools) else []
         body = {"model": model, self.about.limit: MAX_TOKENS, **(self.about.hard if is_hard else self.about.easy), "tools": functions,
                 "messages": [{"role": "system", "content": system + NO_SEARCH + ("" if sees else NO_EYES)}, *translated(messages, sees)]}
-        pieces = self.stream(body, watch)
+        pieces = self.stream(body, watch, words)
         needs = {one["function"]["name"]: one["function"]["parameters"].get("required", []) for one in functions}
         content = [read_call(call, needs) for call in pieces.calls]
         words = THOUGHTS.sub("", pieces.message["content"]).strip()

@@ -252,13 +252,20 @@ class FakeClaude:
         self.script: list = []
         self.asked: list[dict] = []
         self.judged: list[str] = []
+        self.warmed = 0
+        self.pause = 0.0          # between two pieces of an answer in words
         self.verdict = "run"
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if "tools" not in request:          # the second look at something that may be dangerous
+                if request["max_tokens"] == 0:
+                    fake.warmed += 1
+                    code, body = 200, None
+                    raw = json.dumps({"id": "msg_0", "type": "message", "role": "assistant", "model": "fake", "content": [], "stop_reason": "max_tokens",
+                                      "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 0}}).encode()
+                elif "tools" not in request:          # the second look at something that may be dangerous
                     fake.judged.append(request["messages"][0]["content"])
                     code, body = 200, None
                     raw = json.dumps({"id": "msg_2", "type": "message", "role": "assistant", "model": "fake", "content": [fake.words(fake.verdict)], "stop_reason": "end_turn",
@@ -278,7 +285,12 @@ class FakeClaude:
                 self.send_header("Content-Type", "text/event-stream" if code == 200 and body is not None else "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                for piece in raw.split(b"\n\n")[:-1] if fake.pause and code == 200 and body is not None else []:
+                    self.wfile.write(piece + b"\n\n")
+                    self.wfile.flush()
+                    time.sleep(fake.pause if b"text_delta" in piece else 0)
+                if not fake.pause or code != 200 or body is None:
+                    self.wfile.write(raw)
 
             def log_message(self, *args) -> None:
                 pass
@@ -293,9 +305,9 @@ class FakeClaude:
                                                         "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}}]
         for place, block in enumerate(blocks):
             is_tool = block["type"] == "tool_use"
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])} if is_tool else {"type": "text_delta", "text": block["text"]}
+            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}] if is_tool else [{"type": "text_delta", "text": piece} for piece in re.findall(r"[^.]*\.\s*|[^.]+$", block["text"]) or [""]]
             events += [{"type": "content_block_start", "index": place, "content_block": {**block, **({"input": {}} if is_tool else {"text": ""})}},
-                       {"type": "content_block_delta", "index": place, "delta": delta}, {"type": "content_block_stop", "index": place}]
+                       *({"type": "content_block_delta", "index": place, "delta": delta} for delta in deltas), {"type": "content_block_stop", "index": place}]
         events += [{"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": {"output_tokens": 1}}, {"type": "message_stop"}]
         return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
 
@@ -848,7 +860,9 @@ def test_assistant(run: HubRun, home: Home, badge: Badge) -> None:
     badge.send(t="ans", n=wish["n"], ok=True, err="")
     check("the assistant can turn it off", wish["a"] == "set" and wish["say"] == 0 and said("done"))
     test_reach()
+    test_streaming(claude, badge, speak, said, voice)
     test_features(run, home, badge, speak, said)
+    test_keeping(run, home, badge, speak, said)
     speak((401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}))
     check("a refused key is told", said("key"))
     key.unlink()
@@ -955,6 +969,129 @@ def test_reach() -> None:
     check("no more strict tools than the API takes", len(strict) <= keybox_assistant.MOST_STRICT and sum(len(one["properties"]) - len(one["required"]) for one in strict) <= keybox_assistant.MOST_OPTIONAL)
     lost = [name for name in names if not hasattr(keybox_assistant.Assistant, f"_{name}") or name not in (*keybox_assistant.STEPS, "run_command", "look_up")]
     check("every tool is there, and says what it does", not lost and set(keybox_assistant.LOOKS_UP) == set(next(one for one in keybox_assistant.TOOLS if one.get("name") == "look_up")["input_schema"]["properties"]["what"]["enum"]), ", ".join(lost))
+
+
+def test_streaming(claude: FakeClaude, badge: Badge, speak, said, voice) -> None:
+    check("the model gets its instructions while the owner speaks, once", claude.warmed == 1 and claude.asked[-1]["system"][0]["cache_control"]["ttl"] == "1h", str(claude.warmed))
+    answer = "The sky is blue because air scatters blue light the most. At sunset the way through the air is longer. Then only red is left."
+    claude.pause = 1.5
+    speak([claude.words(answer)], part=True, say=True)
+    first, seen, early = said("part"), [], b""
+    while "done" not in seen and (message := badge.next(time.monotonic() + 10)):
+        seen += [message["t"]] if message["t"] == "voice" else [message["how"]] if message.get("how") == "done" else []
+        early += message["d"] if message["t"] == "sound" else b""
+        done = message
+    claude.pause = 0
+    check("an answer shows while it is being written", first and answer.startswith(first["text"]) and len(first["text"]) < len(answer) and done and done["text"] == answer, str(first))
+    check("and is read out before it is complete", seen == ["voice", "done"], str(seen))
+    turns, sound, _ = voice(20)
+    sound = early + sound
+    check("every sentence once", turns == [False] and 4 < len(sound) / 16000 < 12, f"{len(sound) / 16000:.1f} s")
+    speak([claude.words("An older badge waits for the whole answer, however long it may get.")])
+    shown = badge.wait("said", lambda m: m.get("how") in ("part", "done"), timeout=15)
+    check("an older badge gets only the whole", shown and shown["how"] == "done")
+    speak([claude.call("look_up", what="day"), claude.call("look_up", what="mac_status")], [claude.words("Both.")], part=True)
+    check("two things are looked up at the same time, and come back in order", said("done") and [("calendar" in str(one["content"]), "% busy" in str(one["content"])) for one in claude.asked[-1]["messages"][-1]["content"]] == [(True, False), (False, True)])
+
+
+def test_keeping(run: HubRun, home: Home, badge: Badge, speak, said) -> None:
+    """Memory, plans, and what need not be asked any more."""
+    claude, config, web = run.claude, home.folder / ".config" / "keybox", home.folder / "web"
+    web.mkdir()
+    result = lambda: str(claude.asked[-1]["messages"][-1]["content"][0]["content"])
+    speak([claude.call("remember", fact="Calls the lamp shop project “the shop”.")], [claude.words("Noted.")])
+    check("a fact is remembered", said("done") and json.loads((config / "memory.json").read_text()) == ["Calls the lamp shop project “the shop”."])
+    speak([claude.call("remember", fact="The password is hunter2")], [claude.words("No.")])
+    check("but no password", said("done") and len(json.loads((config / "memory.json").read_text())) == 1)
+    speak([claude.call("hub_settings", manner="like a pirate")], [claude.words("Arr.")])
+    check("the manner of speaking", said("done") and json.loads((config / "hub.json").read_text())["manner"] == "like a pirate")
+
+    push = claude.call("run_command", command=f"cd {web} && git push", purpose="Pushes")
+    speak([claude.call("stop_asking", action="allow", command=f"cd {web} && git push")], [claude.words("Fine.")])
+    may = said("may")
+    check("a standing permission is confirmed once", may and "git push" in may["cmd"] and str(web) in may["cmd"])
+    badge.send(t="may", n=may["n"], ok=True, shown=True)
+    said("done")
+    speak([push], [claude.words("It failed.")])
+    done = badge.wait("said", lambda m: m.get("how") in ("may", "done"), timeout=15)
+    check("then that command runs without a question", done and done["how"] == "done")
+    for command, why in ((f"cd {web} && git push --force", "a forced push"), (f"cd {home.folder} && git push", "another folder"), (f"cd {web} && git push https://a.b/c", "another place")):
+        speak([claude.call("run_command", command=command, purpose="Pushes")], [claude.words("No.")])
+        may = said("may")
+        check(f"{why} is still asked about", may and may["cmd"] == command)
+        badge.send(t="may", n=may["n"], ok=False, shown=True)
+        said("done")
+    speak([claude.call("stop_asking", action="allow", command="rm -rf ~/x")], [claude.words("No.")])
+    check("deleting cannot be allowed for good", said("done") and "always asked" in result())
+    speak([claude.call("stop_asking", action="ask_again", number=1)], [claude.words("Taken back.")])
+    check("and a permission can be taken back", said("done") and json.loads((config / "allowed.json").read_text()) == [])
+
+    sign = web / "ready"
+    speak([claude.call("watch_for", name="The film", command=f"ls {sign}", words="The film is ready.", every=1, hours=1)], [claude.words("I keep an eye on it.")])
+    said("done")
+    plans = json.loads((config / "later.json").read_text())
+    check("a watch is kept", len(plans) == 1 and plans[0]["every"] == 20 and plans[0]["kind"] == "watch")
+    speak([claude.call("watch_for", name="Bad", command="rm x", words="x", every=20, hours=1)], [claude.words("No.")])
+    check("a watch only looks", said("done") and "more than look" in result())
+    speak([claude.call("plans", cancel=plans[0]["id"])], [claude.words("Gone.")])
+    check("and can be taken back", said("done") and json.loads((config / "later.json").read_text()) == [])
+
+
+
+def test_later(run: HubRun, home: Home) -> None:
+    """What was planned before the hub was started again."""
+    claude, config, web = run.claude, home.folder / ".config" / "keybox", home.folder / "web"
+    sign = web / "ready"
+    run.stop()
+    (config / "anthropic.key").write_text("sk-ant-test\n")
+    (config / "memory.json").write_text('["Calls the lamp shop project the shop."]')
+    (config / "hub.json").write_text(json.dumps({**json.loads((config / "hub.json").read_text()), "manner": "like a pirate"}))
+    soon = {"repeat": "once", "command": "", "every": 0, "until": 0}
+    later = [{**soon, "id": "a001", "kind": "remind", "name": "Rent", "words": "Pay the rent", "at": time.time() - 1, "repeat": "daily"}, {**soon, "id": "a002", "kind": "do", "name": "Morning", "words": "Tell me about my day", "at": time.time() - 1},
+             {**soon, "id": "a003", "kind": "watch", "name": "Film", "words": "It is ready", "at": 0, "command": f"ls {sign}", "every": 1, "until": time.time() + 99, "give_up": "Not yet"},
+             {**soon, "id": "a004", "kind": "do", "name": "Old", "words": "Too late", "at": time.time() - 9999}]
+    (config / "later.json").write_text(json.dumps(later))
+    asked = len(claude.asked)
+    claude.script[:] = [[claude.call("run_command", command=f"rm {web}/x", purpose="Removes")], [claude.words("Two things today. " * 20)]]
+    start = len(run.lines)
+    run.start()
+    until(lambda: len(claude.asked) >= asked + 2, 10)
+    time.sleep(0.5)
+    again = Badge(run.link)
+    again.greet()
+    told = [again.wait("event", timeout=5) for _ in range(2)]
+    names = {one["name"]: one for one in told if one}
+    check("what was due is told, also when the badge comes back later", set(names) == {"Rent", "Morning"} and all(one["note"] for one in told) and names["Rent"]["text"] == "Pay the rent" and "dry notification" in run.lines[start:], str(told))
+    request = claude.asked[asked]
+    check("alone it has no screen, and knows that nobody is there", "computer" not in json.dumps(request["tools"])[:200000].replace("computer to wake", "") and "Nobody can answer" in str(request["messages"][0]["content"]) and "lamp shop project" in str(request["messages"][0]["content"])
+          and "like a pirate" in str(request["messages"][0]["content"]), str(request["messages"][0]["content"])[:600])
+    check("what needs a yes is not done then", "did not allow" in str(claude.asked[asked + 1]["messages"][-1]["content"]))
+    again.send(t="get", id=names["Morning"]["id"])
+    whole = again.wait("agent", lambda m: m["id"] == names["Morning"]["id"], timeout=5)
+    check("the whole text can be opened", whole and len(whole["text"]) > len(names["Morning"]["text"]) and whole["can"] == "r")
+    sign.touch()
+    done = again.wait("event", timeout=6)
+    check("the watch tells when it has happened", done and done["name"] == "Film" and done["text"] == "It is ready")
+    time.sleep(0.5)
+    left = json.loads((config / "later.json").read_text())
+    check("only what repeats is left, for tomorrow", [one["id"] for one in left] == ["a001"] and 22 * 3600 < left[0]["at"] - time.time() < 26 * 3600, str(left))
+    again.close()
+
+
+def test_orders() -> None:
+    from keybox_instant import order
+    from keybox_later import next_time, parse_time
+    wanted = {"倒计时五分钟": ("start_timer", "seconds", 300), "帮我设一个一个半小时的计时器。": ("start_timer", "seconds", 5400), "Set a timer for twenty five minutes, please.": ("start_timer", "seconds", 1500), "下一首": ("mac_control", "action", "next"),
+              "Lock my Mac": ("mac_control", "action", "lock"), "打开手电筒": ("open_badge_page", "page", "torch"), "Show me the markets": ("open_badge_page", "page", "markets")}
+    wrong = [said for said, (name, field, value) in wanted.items() if not (found := order(said)) or found[0] != name or found[1][field] != value]
+    check("short orders need no model", not wrong and "volume 30" in order("把音量调到三十")[1]["command"], str(wrong))
+    wrong = [said for said in ("五分钟后提醒我关火", "下一首是什么歌", "打开 GitHub", "锁门", "音量太大了怎么办", "set a timer for the eggs", "倒计时五分钟然后锁屏", "open the door", "设一个五分钟的闹钟叫我起床") if order(said)]
+    check("everything else goes to the model", not wrong, str(wrong))
+    now = time.mktime((2027, 1, 1, 9, 0, 0, 0, 0, -1))          # a Friday
+    day = lambda when: time.strftime("%a %H:%M", time.localtime(when))
+    plan = {"at": time.mktime((2027, 1, 1, 8, 0, 0, 0, 0, -1))}
+    check("times to come", [day(parse_time(one, now)) for one in ("08:00", "9:30", "2027-01-04 07:15")] == ["Sat 08:00", "Fri 09:30", "Mon 07:15"] and not any(parse_time(one, now) for one in ("2026-01-01 08:00", "25:00", "soon", "")))
+    check("and the next ones", [day(next_time({**plan, "repeat": one}, now)) for one in ("daily", "weekdays", "weekly")] == ["Sat 08:00", "Mon 08:00", "Fri 08:00"] and next_time({**plan, "repeat": "once"}, now) is None)
 
 
 def test_features(run: HubRun, home: Home, badge: Badge, speak, said) -> None:
@@ -1523,6 +1660,7 @@ def main() -> None:
             test_setup()
         if "rest" in parts:
             test_harmless()
+            test_orders()
             test_settings()
             test_tools(run, badge)
             test_markets(run, home, badge)
@@ -1535,6 +1673,8 @@ def main() -> None:
         badge.greet()
         check("a new start of the hub tells nothing old", badge.wait("event", timeout=2.5) is None)
         badge.close()
+        if "assistant" in parts:
+            test_later(run, home)
         test_command_line()
     finally:
         run.stop()

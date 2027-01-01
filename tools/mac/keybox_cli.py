@@ -236,8 +236,8 @@ def set_calendar(is_on: bool, config: dict) -> None:
 def hub_set(a: argparse.Namespace) -> None:
     import keybox_today as today
     config = today.load_config()
-    if a.city is None and a.calendar is None and a.notes is None and a.ai_key is None and a.ai_model is None and a.t212_key is None and a.watch is None:
-        raise SystemExit("Usage: keybox hub-set [--city CITY|off] [--calendar on|off] [--notes FILE] [--ai-key [off]] [--ai-model fast|strong|MODEL] [--t212-key [off]] [--watch NAMES|default|off]")
+    if a.city is None and a.calendar is None and a.notes is None and a.ai_key is None and a.ai_model is None and a.t212_key is None and a.watch is None and a.manner is None:
+        raise SystemExit("Usage: keybox hub-set [--city CITY|off] [--calendar on|off] [--notes FILE] [--ai-key [off]] [--ai-model fast|strong|MODEL] [--t212-key [off]] [--watch NAMES|default|off] [--manner WORDS|off]")
     if a.ai_key is not None:
         set_ai_key(a.ai_key)
         config = today.load_config()
@@ -268,9 +268,30 @@ def hub_set(a: argparse.Namespace) -> None:
     if a.notes is not None:
         config["notes"] = str(Path(a.notes).expanduser().absolute())
         print(f"Notes go to {config['notes']}")
+    if a.manner is not None:
+        config.pop("manner", None)
+        if a.manner.strip().lower() not in ("off", ""):
+            config["manner"] = " ".join(a.manner.split())[:200]
+        print(f"The assistant speaks like this: {config.get('manner', 'as usual')}")
     today.save_config(config)
     if a.calendar is not None:
         set_calendar(a.calendar == "on", config)
+
+
+def memory_command(words: list[str]) -> None:
+    import keybox_memory as memory
+    what, number = words[0] if words else "", int(words[1]) if len(words) > 1 and words[1].isdigit() else 0
+    if what == "forget" and number:
+        gone = memory.forget(number)
+        print(f"Forgotten: {gone}" if gone else "There is no such number.")
+    elif what == "ask-again":
+        print(f"{memory.ask_again(number)} taken back. The badge asks about them again.")
+    elif what:
+        raise SystemExit("Usage: keybox memory [forget NUMBER | ask-again [NUMBER]]")
+    else:
+        rules = [f"{one['what']}{'  in ' + one['folder'] if one['folder'] else ''}" for one in memory.rules()]
+        print("What the assistant remembers about you:\n" + (memory.numbered(memory.facts()) or "nothing"))
+        print("\nCommands it runs without asking:\n" + (memory.numbered(rules) or "only the harmless ones"))
 
 
 def hub_status() -> None:
@@ -514,7 +535,7 @@ def build_command(a: argparse.Namespace) -> dict:
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keybox",
-        description="Passport KeyBox host CLI. New here? keybox setup. Verbs: setup, ai, status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, ssh, hub-set, hub-status, hub-install, hub-uninstall, voice, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
+        description="Passport KeyBox host CLI. New here? keybox setup. Verbs: setup, ai, status, wifi, totp-add, totp-import, totp-del, vault-add, vault-del, macro-add, macro-del, http-set, http-del, wol-set, wol-del, type, lang, config, link-mac, hub, agents, ssh, hub-set, hub-status, hub-install, hub-uninstall, voice, memory, pass, bridge (the old name of hub), backup, restore, ap, switch-radio, pair-reset, snap, reboot, stock, toolbox, install, uninstall",
     )
     p.add_argument("verb", help="Action verb")
     p.add_argument("rest", nargs="*", help="Positional arguments for that verb")
@@ -543,6 +564,7 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai-key", nargs="?", const="", default=None, help="asks for a new key of the assistant's provider; off removes it. Another provider: keybox ai")
     p.add_argument("--t212-key", nargs="?", const="", default=None, help="shows your Trading 212 holdings on the badge: asks for an API key; off removes it")
     p.add_argument("--watch", default=None, help="the markets on the badge, such as gold,us100,btc,TSLA")
+    p.add_argument("--manner", default=None, help="how the assistant speaks, in your own words; off for its usual way")
     p.add_argument("--name", default=None)
     p.add_argument("--line", default=None)
     p.add_argument("--link", default=None)
@@ -596,6 +618,9 @@ def handle_extra(args: argparse.Namespace) -> str | None:
         return "done"
     if cmd == "hub-set":
         hub_set(args)
+        return "done"
+    if cmd == "memory":
+        memory_command(args.rest)
         return "done"
     if cmd == "voice":
         import keybox_voice_install

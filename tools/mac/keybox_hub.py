@@ -30,6 +30,7 @@ import keybox_today
 import keybox_tools
 import keybox_coder
 from keybox_assistant import Assistant, login_environment
+from keybox_later import Later
 import keybox_eye
 import keybox_voice
 from keybox_eye import Helper
@@ -40,7 +41,7 @@ from keybox_markets import Markets
 from keybox_link import LINK_PORT, MAX_JSON, TO_BADGE, Cipher, InvalidTag, cut, derive_key, fit, pack, take_frame
 from keybox_ssh import SshAgent
 from keybox_speech import Recording, Speech
-from keybox_voice import ENGINE, Voice
+from keybox_voice import ENGINE, Script, Voice
 
 HTTP_PORT = 53420
 HANDSHAKE_S = 5.0
@@ -53,6 +54,10 @@ ACTIONS = {"vol_up", "vol_down", "mute", "play_pause", "next", "prev", "lock", "
 NEEDS_TRUST = {"play_pause", "next", "prev", "lock"}
 TOOLS = {"clip": keybox_tools.clipboard, "stats": keybox_tools.stats}
 GUARD = {"on": "on guard", "off": "off duty", "move": "something moves in the room", "noise": "there is a noise in the room"}
+PART_S = 0.15            # between two pieces of an answer that still grows
+TOLD_KEPT = 20           # reminders whose whole text the badge can still ask for
+NOT_DONE = {"key": ("the key of the model was refused", "模型的密钥不对"), "credit": ("the model's account is empty", "模型账户没钱了"), "busy": ("the model is busy", "模型正忙"), "net": ("no connection", "没有网络"),
+            "failed": ("something went wrong", "出错了")}
 NOTES_SHOWN = 3000        # characters of the newest notes, for the assistant
 HERE = Path(__file__).resolve().parent
 DRY_RUN = os.environ.get("KEYBOX_DRY_RUN")
@@ -426,6 +431,31 @@ class Hands:
         self.lock = threading.Lock()
         self.number = 0
         self.replies: queue.Queue = queue.Queue()
+        self.recording: Recording | None = None
+        self.script: Script | None = None
+        self.grew_at = 0.0
+
+    @property
+    def later(self) -> Later:
+        return self.hub.later
+
+    def begin(self, link, recording: Recording) -> None:
+        self.link, self.recording, self.script = link, recording, None
+
+    def partly(self, text: str) -> None:
+        """The answer as far as it is written. An older badge waits for the whole of it."""
+        recording, now = self.recording, time.monotonic()
+        if not recording or not recording.part or recording.stop.is_set():
+            return
+        if recording.say:
+            if not self.script:
+                self.script = Script(recording.stop)
+                self.hub.spoken = recording
+                threading.Thread(target=self.hub._speak, args=(self.script, self.link, recording), daemon=True).start()
+            self.script.more(text)
+        if now - self.grew_at >= PART_S:
+            self.grew_at = now
+            self.link.send(fit({"t": "said", "ok": True, "how": "part", "text": cut(text, 600, "…")}))
 
     def tell(self, message: dict) -> None:
         self.link.send(fit({**message, "t": "said", "ok": True, "text": cut(message["text"], 160, "…")}))
@@ -451,12 +481,15 @@ class Hands:
         found = re.search(r'="(.*)"', name)
         return found.group(1) if found else "unknown"
 
-    def _ask_badge(self, message: dict) -> dict | None:
+    def _ask_badge(self, message: dict, link=None) -> dict | None:
+        link = link or self.link
+        if not link:
+            return None
         with self.lock:
             self.number += 1
             while not self.replies.empty():
                 self.replies.get_nowait()
-            self.link.send(fit({"t": "ask", "n": self.number, **message}))
+            link.send(fit({"t": "ask", "n": self.number, **message}))
             end = time.monotonic() + 15
             while (left := end - time.monotonic()) > 0:
                 try:
@@ -546,6 +579,22 @@ class Hands:
         return ("It has the message.", True) if sent else ("It did not take the message.", False)
 
 
+class Alone(Hands):
+    """The same for a request that runs at a planned time: nobody watches, and whichever badge is there gets what is done on it."""
+
+    def tell(self, message: dict) -> None:
+        pass
+
+    show = tell
+
+    def partly(self, text: str) -> None:
+        pass
+
+    def _ask_badge(self, message: dict, link=None) -> dict | None:
+        links = self.hub.links()
+        return self.hub.hands._ask_badge(message, links[0]) if links else None
+
+
 class Hub:
     def __init__(self, token: str, port: str | None, link_port: int) -> None:
         self.token, self.link_port = token, link_port
@@ -570,6 +619,9 @@ class Hub:
         self.asked_tools: set[str] = set()
         self.hands = Hands(self)
         self.assistant = Assistant(self.hands)
+        self.later = Later(self._do_later, self.remind, say, login_environment)
+        self.reminded: dict[str, dict] = {}         # by the id that the badge asks with
+        self.untold: list[dict] = []                # no badge was there to hear it
         self.voice = Voice(say)
         self.working: Recording | None = None
         self.spoken: Recording | None = None        # whose answer is read out
@@ -602,6 +654,36 @@ class Hub:
         link.send(fit(agents))
         link.send(fit(self.today.message()))
         link.send({"t": "key", "n": 1})
+        if link is not self.usb or self.usb.is_linked:          # an open port alone does not mean that a badge listens
+            untold, self.untold = self.untold, []
+            for event in untold:
+                link.send(fit(event))
+
+    def remind(self, key: str, name: str, text: str) -> None:
+        """Words that the owner wanted to get at this time. Without a badge the Mac shows them, and the badge once it is back."""
+        key, text = f"plan{key}", cut(text, 640, "…")
+        self.reminded.pop(key, None)
+        self.reminded[key] = {"name": name, "text": text, "at": int(time.time())}
+        while len(self.reminded) > TOLD_KEPT:
+            del self.reminded[next(iter(self.reminded))]
+        event = {"t": "event", "id": key, "name": cut(name, 60), "st": "done", "secs": 60, "note": True, "text": cut(text, 200, "…")}
+        say(f"Reminder: {name}")
+        if self.wifi or self.usb.is_linked:
+            self.broadcast(event)
+            return
+        self.untold = [*self.untold, event][-TOLD_KEPT:]
+        if DRY_RUN:
+            print("dry notification", flush=True)
+        else:
+            subprocess.Popen(["/usr/bin/osascript", "-e", "on run given", "-e", 'display notification (item 2 of given) with title "KeyBox" subtitle (item 1 of given)', "-e", "end run", name, text],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _do_later(self, words: str) -> str:
+        answer = Assistant(Alone(self), True).handle([words], threading.Event())
+        if answer.get("ok"):
+            return answer["text"]
+        english, chinese = NOT_DONE.get(answer.get("err"), NOT_DONE["failed"])
+        return f"没做成：{chinese}" if re.search(r"[\u4e00-\u9fff]", words) else f"Not done: {english}"
 
     def _ask_key(self, message: dict) -> bool:
         """To the badge as it is: a request that lost its end could not be signed."""
@@ -684,6 +766,9 @@ class Hub:
             self.asked_tools.discard(tool)
 
     def _details(self, link, key: str, is_read: bool) -> None:
+        if told := self.reminded.get(key):
+            link.send(fit({"t": "agent", "id": key, "name": cut(told["name"], 60), "st": "done", "at": told["at"], "ask": "", "text": told["text"], "can": "r"}))
+            return
         with self.agents_lock:
             message = self._detail_message(key, is_read)
             self.agents.poll()
@@ -725,9 +810,12 @@ class Hub:
         return is_good
 
     def _act(self, link, key: str, action) -> None:
-        is_good = self.do_to_agent(key, action)
-        with self.agents_lock:
-            text = self.agents.detail_message(key, False)["text"] if is_good else ""
+        if (told := self.reminded.get(key)) and action == "read":
+            is_good, text = True, told["text"]
+        else:
+            is_good = self.do_to_agent(key, action)
+            with self.agents_lock:
+                text = self.agents.detail_message(key, False)["text"] if is_good else ""
         link.send({"t": "did", "a": "act", "ok": is_good})
         if is_good and action == "read":
             recording = Recording("ask")
@@ -773,7 +861,9 @@ class Hub:
             if given.get("on"):
                 self.recording = (link, Recording(given["to"] if given.get("to") in ("note", "ask", "reply") else "type"))
                 self.recording[1].number = given.get("n")
-                self.recording[1].say = bool(given.get("say"))
+                self.recording[1].say, self.recording[1].part = bool(given.get("say")), bool(given.get("part"))
+                if given.get("to") == "ask" and self.assistant.is_on:
+                    threading.Thread(target=self.assistant.expect, daemon=True).start()
                 if given.get("say") and self.assistant.is_on:
                     threading.Thread(target=self.voice.wake, daemon=True).start()
                 return
@@ -840,7 +930,7 @@ class Hub:
             self.broadcast({"t": "said", **answer})
 
     def _assist(self, link, recording: Recording) -> None:
-        self.hands.link = link
+        self.hands.begin(link, recording)
         began = time.monotonic()
         answer = {"t": "said", "ok": False, "err": "silence"}
         try:
@@ -854,16 +944,19 @@ class Hub:
         except Exception as error:
             say(f"The assistant failed: {type(error).__name__}: {error}")
             answer = {"t": "said", "ok": False, "err": "failed"}
+        script = self.hands.script
         result = (answer.get("how") or answer.get("err")) if answer else "cancelled"
         say(f"Assistant: {recording.seconds:.1f} s of speech, {result}, took {time.monotonic() - began:.1f} s")
         if answer and not recording.stop.is_set():
             text = cut(answer.get("text", ""), 600, "…")
             self.spoken = recording
             link.send(fit({**answer, "text": text}))
-            if recording.say and answer.get("how") == "done" and text:
+            if script:
+                script.end(text if answer.get("how") == "done" else "")
+            elif recording.say and answer.get("how") == "done" and text:
                 threading.Thread(target=self._speak, args=(text, link, recording), daemon=True).start()
 
-    def _speak(self, text: str, link, recording: Recording) -> None:
+    def _speak(self, text: str | Script, link, recording: Recording) -> None:
         seconds = self.voice.speak(text, link, recording.stop)
         gaps = f", {self.voice.dry} gaps, {self.voice.lost} samples lost" if self.voice.dry or self.voice.lost else ""
         say(f"Voice: {seconds:.1f} s{', stopped' if recording.stop.is_set() else ''}{gaps}")
@@ -1108,7 +1201,7 @@ def main() -> None:
         say("Speech is off: it needs `brew install whisper-cpp` and a model in ~/.cache/whisper.cpp")
     hub.watch_agents()
 
-    jobs = [(hub.tick, ()), (hub.watch_today, ()), (hub.transcribe, ()), (hub.answer_calls, (udp,)), (hub.accept, (tcp,)), (hub.replies.accept, (hooks,)), (hub.ssh.accept, (keys,)),
+    jobs = [(hub.tick, ()), (hub.watch_today, ()), (hub.transcribe, ()), (hub.answer_calls, (udp,)), (hub.accept, (tcp,)), (hub.replies.accept, (hooks,)), (hub.later.run, (stop,)), (hub.ssh.accept, (keys,)),
             (http.serve_forever, (5.0,)), (hub.markets.run, (stop,))]
     if not args.no_serial:
         jobs.append((hub.usb.run, ()))
@@ -1116,7 +1209,7 @@ def main() -> None:
         say("Voice assistant is on: hold OK on the badge and say what to do")
         if not keybox_eye.allowed()[0]:
             say("It cannot see the screen yet. Ask it something about the screen: macOS then asks whether this program may record the screen.")
-        threading.Thread(target=hub.assistant.warm_up, daemon=True).start()
+        threading.Thread(target=lambda: (hub.assistant.warm_up(), hub.assistant.expect()), daemon=True).start()
     for job, given in jobs:
         threading.Thread(target=job, args=given, daemon=True).start()
     try:

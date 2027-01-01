@@ -1,7 +1,10 @@
 """What the assistant does by itself, and what it asks about: rules for the clear cases, a second look by Claude for the rest."""
 from __future__ import annotations
+import os
 import re
 import shlex
+
+from keybox_link import hides_something
 
 # Always asked about, whatever Claude thinks of it.
 DANGERS = re.compile(r"""
@@ -58,17 +61,17 @@ def is_dangerous(command: str) -> bool:
 
 # What only looks at things, or opens them. It runs at once.
 READERS = set("""ls cat head tail wc grep egrep fgrep date cal echo printf pwd whoami uptime df du ps pgrep sw_vers uname stat file which id
-    hostname vm_stat system_profiler lsof mdfind mdls tr cut jq column basename dirname realpath readlink pbpaste pbcopy say nslookup dig true sleep""".split())
+    hostname vm_stat system_profiler lsof mdfind mdls tr cut jq column basename dirname realpath readlink pbpaste pbcopy say nslookup dig true sleep mkdir lsappinfo test""".split())
 FIRST_ARGUMENTS = {
-    "git": {"status", "log", "diff", "show"}, "defaults": {"read"}, "pmset": {"-g"}, "brew": {"list", "info", "outdated"}, "docker": {"ps", "images"},
+    "git": {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "shortlog"}, "gh": {"status"}, "npm": {"ls", "outdated"}, "defaults": {"read"}, "pmset": {"-g"}, "brew": {"list", "info", "outdated"}, "docker": {"ps", "images"},
     "ipconfig": {"getifaddr"}, "launchctl": {"list"}, "shortcuts": {"list"}, "top": {"-l"}, "ping": {"-c"},
     "networksetup": {"-getairportnetwork", "-listallhardwareports", "-getinfo", "-listallnetworkservices"},
 }
 FIND_WRITES = re.compile(r"-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b")
 SCRIPT = re.compile(r'(set volume (output volume \d{1,3}|(with|without) output muted)|output volume of \(get volume settings\)|'
                     r'(tell application|tell app) "[^"\\]+" to (activate|play|pause|playpause|next track|previous track|get name of current track))', re.I)
-CONTENT = set("cat head tail grep egrep fgrep jq cut column sort git pbpaste mdls defaults".split())   # their output can be somebody else's words
-NETWORK = {"dig", "nslookup", "ping"}
+CONTENT = set("cat head tail grep egrep fgrep jq cut column sort git gh pbpaste mdls defaults".split())   # their output can be somebody else's words
+NETWORK = {"dig", "nslookup", "ping", "gh"}
 SECRETS = re.compile(r"(?<![^\s'\"/=:])\.[^\s./'\"]|library|\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env|keychain|keybox|anthropic|credential|secret|token|passw|private|"
                      r"id_(rsa|ed25519)|\.config/gh|\.claude\.json|\.pem|\.p12|cookies|history", re.I)
 RUNS = re.compile(r"\.(app|command|tool|sh|zsh|py|pkg|dmg|terminal|workflow|scpt|applescript|jar|shortcut|mobileconfig)/?$", re.I)
@@ -95,6 +98,8 @@ def is_harmless(command: str, has_read: bool) -> bool:
             return False
         else:
             parts[-1].append(word)
+    if has_read and {"cd", "git"} <= {part[0] for part in parts if part}:          # the settings of a strange repository can name a program
+        return False
     return all(part and _is_harmless_part(part, has_read) for part in parts)
 
 
@@ -102,6 +107,12 @@ def _is_harmless_part(words: list[str], has_read: bool) -> bool:
     name, rest = words[0], words[1:]
     if name in NETWORK and has_read:
         return False
+    if name == "cd":
+        return len(rest) == 1
+    if name == "git" and rest and rest[0] in ("branch", "remote"):
+        return all(word in ("-a", "-v", "-vv", "-r", "--show-current", "--list") for word in rest[1:])
+    if name == "gh" and rest[:2] in (["pr", "list"], ["pr", "view"], ["pr", "status"], ["pr", "checks"], ["pr", "diff"], ["run", "list"], ["run", "view"], ["issue", "list"], ["issue", "view"]):
+        return not any(word.startswith(("-w", "--web")) for word in rest)
     if name in READERS:
         flags = "".join(word for word in rest if word.startswith("-"))
         if name.endswith("grep"):
@@ -136,3 +147,45 @@ def _is_harmless_part(words: list[str], has_read: bool) -> bool:
 def reads_content(command: str) -> bool:
     """Whether the output can hold text that somebody else wrote. Commands that do more than look always count."""
     return not is_harmless(command, False) or any(word in CONTENT for word in re.split(r"[\s|;&]+", command))
+
+
+# What the owner can allow once and for all, for one folder. Each leaves out the ways of it that lose something or go somewhere else.
+PLAIN = re.compile(r"-{0,2}[\w.=@-]+")
+DEPLOYS = {"wrangler", "vercel", "netlify", "flyctl", "fly", "firebase", "railway"}
+
+
+def kind_of(command: str) -> dict | None:
+    """The rule that would let this command pass without a question: {"what", "folder"}. Nothing for what always has to be asked about."""
+    if KEYS.search(command) or re.search(r"[`\n\r\\{}$<>|;*?]", command) or hides_something(command):
+        return None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    folder = ""
+    if words[:1] == ["cd"] and words[2:3] == ["&&"]:
+        folder, words = os.path.normpath(os.path.join(os.path.expanduser("~"), os.path.expanduser(words[1]))), words[3:]
+    if "&" in "".join(words) or not words:
+        return None
+    what = _family(words)
+    if what and (folder or what.startswith("killall ")):
+        return {"what": what, "folder": folder}
+    return None if is_dangerous(command) else {"what": " ".join(words), "folder": folder}
+
+
+def _family(words: list[str]) -> str | None:
+    if words[:2] == ["git", "push"]:
+        flags, places = [word for word in words[2:] if word.startswith("-")], [word for word in words[2:] if not word.startswith("-")]
+        is_plain = set(flags) <= {"-u", "--set-upstream", "--tags", "--follow-tags", "-q", "-v"} and len(places) <= 2
+        return "git push" if is_plain and all(re.fullmatch(shape, place) for shape, place in zip((r"\w[\w-]*", r"\w[\w./-]*"), places)) else None
+    if words[:2] == ["gh", "pr"] and len(words) > 2 and words[2] in ("create", "comment", "edit", "ready"):
+        return None if any(re.match(r"-R|--repo|-F|--body-file|-H|--head|https?:", word) for word in words) else " ".join(words[:3])
+    if words[0] == "killall" and len(words) == 2 and re.fullmatch(r"\w[\w .-]*", words[1]):
+        return f"killall {words[1]}"
+    if words[0] in ("npx", "pnpm", "bunx") and len(words) > 1 and words[1] in DEPLOYS:
+        words = words[1:]
+    if not all(PLAIN.fullmatch(word) for word in words):
+        return None
+    if words[0] in DEPLOYS and words[1:2] in (["deploy"], ["publish"]) or words[0] in ("npm", "pnpm", "yarn", "bun") and words[1:2] == ["publish"]:
+        return " ".join(words[:2])
+    return None

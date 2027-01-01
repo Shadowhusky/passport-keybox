@@ -4,6 +4,7 @@ import array
 import itertools
 import math
 import operator
+import queue
 import re
 import struct
 import subprocess
@@ -90,6 +91,51 @@ def parts(text: str) -> list[str]:
             done.append(one)
     done = [one.strip() for one in done if one.strip(" 。.!?！？；;,，")]
     return [one if one[-1] in "。.!?！？；;，,、" else one + ("。" if language(one) == "zh" else ".") for one in done]
+
+
+SENTENCES = re.compile(r".*(?:[。！？；\n]|[.!?](?=\s))", re.S)
+
+
+class Script:
+    """An answer that is read out while it is still being written: whole sentences, as they come."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        self.stop = stop
+        self.lines: queue.Queue = queue.Queue()
+        self.given = ""
+
+    def more(self, text: str) -> None:
+        """`text`: the answer so far."""
+        if text.startswith(self.given) and (whole := SENTENCES.match(text, len(self.given))):
+            self.lines.put(whole[0])
+            self.given = text[:whole.end()]
+
+    def end(self, text: str) -> None:
+        """`text`: the whole answer. It is another one when the model thought again after its first words."""
+        self.lines.put(text[len(self.given):] if text.startswith(self.given) else text)
+        self.lines.put(None)
+
+    def __iter__(self):
+        while not self.stop.is_set():
+            try:
+                text = self.lines.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            while text is not None and not self.lines.empty() and self.lines.queue[0] is not None:
+                text += self.lines.get()
+            if text is None:
+                return
+            yield text
+
+
+def sentences(text):
+    """(language, one breath) for a text, or for every text of a Script. An answer in Chinese keeps the Chinese voice for its English sentences."""
+    tongue = "en"
+    for one in [text] if isinstance(text, str) else text:
+        plain = speakable(one)
+        tongue = "zh" if tongue == "zh" else language(plain)
+        for breath in parts(plain):
+            yield tongue, breath
 
 
 def chosen(config: dict, tongue: str) -> str:
@@ -179,11 +225,11 @@ class Voice:
             self.proc = subprocess.Popen([str(ENGINE), str(MODEL)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL)
 
-    def _made_here(self, text: str, stop: threading.Event):
-        tongue = language(text)
+    def _made_here(self, breaths, stop: threading.Event):
         self.wake()
-        proc, name = self.proc, chosen(keybox_today.load_config(), tongue)
-        for one in parts(text):
+        proc, config = self.proc, keybox_today.load_config()
+        for tongue, one in breaths:
+            name = chosen(config, tongue)
             self.job += 1
             proc.stdin.write(f"{self.job}\t{name}\t{LANGUAGES[tongue]}\t{one}\n".encode("utf-8"))
             proc.stdin.flush()
@@ -203,26 +249,30 @@ class Voice:
                     return
 
     @staticmethod
-    def _made_by_macos(text: str, stop: threading.Event):
+    def _made_by_macos(breaths, stop: threading.Event):
         with tempfile.TemporaryDirectory(prefix="keybox-voice-") as folder:
             path = Path(folder) / "a.wav"
-            for one in parts(text):
+            for tongue, one in breaths:
                 if stop.is_set():
                     return
-                subprocess.run(["/usr/bin/say", "-v", MACOS[language(text)], "-o", str(path), "--data-format=LEI16@16000", "-f", "-"],
+                subprocess.run(["/usr/bin/say", "-v", MACOS[tongue], "-o", str(path), "--data-format=LEI16@16000", "-f", "-"],
                                input=one.encode("utf-8"), check=True, timeout=30, capture_output=True)
                 with wave.open(str(path)) as made:
                     yield made.readframes(made.getnframes())
 
-    def sound(self, text: str, stop: threading.Event):
+    def sound(self, text: str | Script, stop: threading.Event):
         """16 kHz s16 samples of the text, as they get ready."""
-        text = speakable(text)
-        if not text:
-            return
+        breaths, tried = sentences(text), []
+
+        def kept():
+            for one in breaths:
+                tried.append(one)
+                yield one
+
         made, source, factor = 0, self._made_here if ENGINE.exists() else self._made_by_macos, speed(keybox_today.load_config())
         pace = Pace(factor * (PACE if source == self._made_here else 1))
         try:
-            for part in source(text, stop):
+            for part in source(kept(), stop):
                 made += len(part)
                 yield pace.more(part)
             yield pace.end()
@@ -230,7 +280,7 @@ class Voice:
             self.note(f"The voice stopped: {type(error).__name__}: {error}")
             self.close()
             if not made and source == self._made_here:
-                yield from self._made_by_macos(text, stop)
+                yield from self._made_by_macos(itertools.chain(tried, breaths), stop)
 
     def heard(self, given: dict) -> None:
         """The badge tells how much it has played."""
@@ -261,7 +311,7 @@ class Voice:
             stop.wait(0.01)
         return False
 
-    def speak(self, text: str, link, stop: threading.Event) -> float:
+    def speak(self, text: str | Script, link, stop: threading.Event) -> float:
         """Sends the words to the badge, as much as it has room for. Returns the seconds of sound."""
         with self.lock:
             sent, began, store = 0, 0.0, b""

@@ -8,12 +8,16 @@ import signal
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
 import keybox_coder
+import keybox_instant
+import keybox_memory
 import keybox_models
-from keybox_guard import JUDGE, is_dangerous, is_harmless, reads_content
+from keybox_guard import JUDGE, is_dangerous, is_harmless, kind_of, reads_content
+from keybox_later import LONGEST_H, REPEATS, SHORTEST_S, parse_time, stamp
 from keybox_link import cut, hides_something
 from keybox_markets import DEFAULT, KNOWN
 from keybox_models import Refused
@@ -33,6 +37,8 @@ OUTPUT_LIMIT = 9000
 SHOWN_COMMAND = 230          # bytes: what the badge's screen can show in full
 COMMAND_S = 300
 PROJECTS = 40                # that Claude is told about
+RECALLS, RECALL_S = 3, 6 * 3600          # earlier requests that a new conversation is told about
+WORTH_SHOWING = 44           # so many letters, a Chinese one counting twice, are the answer and not a word between two steps
 
 PAGES = {
     "agents": 16, "today": 17, "name_card": 55, "keys": 2, "login_codes": 3, "passwords": 4, "shortcuts": 5, "http_keys": 6,
@@ -40,7 +46,7 @@ PAGES = {
     "mac_buttons": 15, "wifi": 8, "nearby_networks": 14, "share_wifi_code": 57, "phone_setup": 51, "bluetooth": 10,
     "channel_meter": 35, "tools": 11, "speed_test": (56, 1), "clipboard_code": 58, "mac_status": 59, "timer": 37, "torch": 43,
     "alarm": 60, "guard_dog": 62, "start_guard_dog": (62, 3), "sonar_distance": 66, "badge_vitals": 63, "ssh_key": 64, "investments": 67, "markets": (67, 1),
-    "extras": 18, "scoreboard": 39, "sound_spectrum": 46, "synth": 44, "morse": 45, "games": 12, "snake": 41, "sky_runner": 42,
+    "extras": 18, "scoreboard": 39, "sound_spectrum": 46, "synth": 44, "air_organ": 68, "morse": 45, "games": 12, "snake": 41, "sky_runner": 42,
     "settings": 13, "home_pages": 19, "brightness": 38, "time_zone": 49, "home": 0,
 }
 # Pages that open by themselves, or that another tool opens with what they need.
@@ -87,7 +93,8 @@ What is dangerous (deleting, sending, publishing, buying, sudo, keys and passwor
 So never call ask_owner before a command or a click: they would be asked twice. It is only for something that cannot be undone and that no command or click of yours would show.
 Commands run in the home folder, without a terminal, and end after {COMMAND_S // 60} minutes; `cd` to where the work is in the same command. \
 Pipes, variables, several lines and writing files with a heredoc are fine. A dangerous command must stay under {SHOWN_COMMAND} bytes, because the badge shows it in full, so give it on its own. \
-Move things to ~/.Trash rather than delete them: that needs no question. Read an error, find its cause and try again before you give up. Check that what you did worked.
+A command that ended without an error did what it says: do not look again whether a setting, a volume or an app took it. \
+Move things to ~/.Trash rather than delete them: that needs no question. Read an error, find its cause and try again before you give up. Check the result of work that can go wrong without an error.
 
 Think: you start with little effort, for quick jobs. Call think_harder first, alone, when a request needs more: working something out, comparing, debugging, planning, writing more than a few sentences, a long job with many steps, \
 or as soon as something did not go as you expected.
@@ -101,6 +108,13 @@ It runs in the background and the badge tells them when it is done, so end your 
 When they add to or correct work that a session did, or answer it, use tell_agent with that session instead of a new one: coding_agents gives the ids.
 Use mac_control to lock the Mac or for music, not a command.
 
+Later and always:
+- plan: remind the owner at a time, or do something then by yourself, once or again and again (每天早上八点告诉我…, 半小时后提醒我…, every weekday at six …). start_timer is for a plain countdown, set_alarm for waking up. Put into `words` all that is needed at that time: nobody is there to ask.
+- watch_for: when they want to know as soon as something has happened (部署好了告诉我, tell me when the download is done, when the site is up again). Give a command that ends with 0 once it has, and with another number until then. Coding agents tell the badge by themselves, so do not watch those.
+- plans lists both and takes one back.
+- remember: what holds beyond today: their preferences, names, which project or account they mean by a word. Do it without being asked when they correct you or say how they always want it. Never passwords, and nothing that only matters now.
+- stop_asking: when they do not want to be asked about a command any more (以后别问了, always allow this). Give the command as you run it, with its `cd`.
+
 KeyBox's own features. Everything the badge shows, you can look up or do with a tool. Use it at once, and not the screen, an app, a website or a command:
 - look_up: holdings (the owner's Trading 212 account: 我的持仓, 股票赚了多少, 账户里多少钱, "how are my stocks doing"), markets (the prices they follow), day (calendar and weather), \
 mac_status, notes, badge (battery, alarm, timer, every setting, home pages, name card), guide (how any part of KeyBox works, is set up or is fixed: read it before you explain KeyBox or say that it cannot do something).
@@ -108,7 +122,7 @@ mac_status, notes, badge (battery, alarm, timer, every setting, home pages, name
 - KeyBox only reads the Trading 212 account. It cannot buy or sell, and you do not trade for the owner in any other way.
 - Answer a question about money with the numbers asked for: the price, the change and since when. With many holdings name the sum and the three that matter most. Say when a market is closed or a price is late. Give no advice to buy or sell.
 - When they want to see something rather than hear it, open its page: open_badge_page.
-- hub_settings changes the followed markets, the city of the weather, the reading voice and how fast it speaks; badge_settings the rest; name_card and save_shortcut what their names say. agent_session brings a coding session's window to the front or stops its job.
+- hub_settings changes the followed markets, the city of the weather, the reading voice, how fast it speaks, and your own manner of speaking; badge_settings the rest; name_card and save_shortcut what their names say. agent_session brings a coding session's window to the front or stops its job.
 - What no tool does is in the guide: the web page of the badge (phone_setup, wifi) for passwords, codes, HTTP keys and computers to wake, or a `keybox` command, which the owner types in Terminal when it asks for a key.
 
 Useful: `open -a App`, `open URL`, `osascript -e`, `mdfind`, `pbpaste`, `printf ... | pbcopy` followed by the clipboard_code page, which shows the copied text as a QR code for a phone, `df -h /System/Volumes/Data` for the disk.
@@ -132,7 +146,7 @@ def login_environment() -> dict[str, str]:
 
 # The API refuses a request with more strict tools, or when their schemas are too large together. Optional fields count most.
 MOST_STRICT, MOST_OPTIONAL = 20, 3
-LOOSE = {"think_harder", "coding_agents", "look_at_display", "press_keys", "type_text", "save_note", "hub_settings", "badge_settings"}
+LOOSE = {"think_harder", "coding_agents", "look_at_display", "press_keys", "type_text", "save_note", "hub_settings", "badge_settings", "plan", "watch_for", "plans", "remember", "stop_asking"}
 
 
 def tool(name: str, description: str, required: dict, optional: dict | None = None) -> dict:
@@ -179,13 +193,25 @@ TOOLS = [
     tool("hub_settings", "Changes what the Mac fetches and how answers sound.", {},
          {"follow": text("Markets to add, with commas: gold, us100, us500, oil, eurusd, btc, eth, or Yahoo symbols such as TSLA"), "unfollow": text("Markets to take off, with commas"),
           "weather_city": text("A city, or off"), "voice": {"type": "string", "enum": [name for names in VOICES.values() for name in names], "description": "Vivian, Serena, Dylan, Eric and Uncle_Fu speak Chinese, Aiden and Ryan English"},
-          "voice_speed": {"type": "string", "enum": ["faster", "slower", "normal"], "description": "How fast answers are read out, one step at a time"}}),
+          "voice_speed": {"type": "string", "enum": ["faster", "slower", "normal"], "description": "How fast answers are read out, one step at a time"},
+          "manner": text("How you shall speak to the owner from now on, in their words, such as: like a pirate, dry and brief. Or off")}),
     tool("badge_settings", "Changes settings of the badge.", {},
          {"brightness": {"type": "integer", "description": "5 to 100"}, "volume": {"type": "integer", "description": "0 to 100, of the badge's own beeps and voice"},
           "language": {"type": "string", "enum": ["en", "zh"]}, "agent_alerts": {"type": "string", "enum": ["all", "questions", "off"]},
           "speak_answers": {"type": "boolean", "description": "Whether the badge reads your answers out"},
           "home_pages": {"type": "array", "items": {"type": "string", "enum": HOME_PAGES}, "description": "All pages of the home screen in their order, not only the new one: look_up badge tells which are on"},
           "dim_after": {"type": "integer", "description": "Seconds until the screen dims, 0 = never"}, "hide_amounts": {"type": "boolean", "description": "Whether amounts of money are covered"}}),
+    tool("plan", "Reminds the owner at a time, or carries out a request by itself then, and tells them the result.",
+         {"kind": {"type": "string", "enum": ["remind", "do"]}, "name": text("A name for it, in the owner's language, at most five words"),
+          "at": text("The first time: 07:30, or 2027-01-31 07:30, or +45 for in 45 minutes"), "repeat": {"type": "string", "enum": list(REPEATS)},
+          "words": text("remind: what the badge shows then. do: the whole request, as the owner would say it at that time. When they want to hear of it only in one case, say so and nothing else: Tell me to take an umbrella, but only if it rains today")}),
+    tool("watch_for", "Looks again and again whether something has happened, and tells the owner when it has.",
+         {"name": text("What is waited for, in the owner's language, at most five words"), "command": text("A zsh command that only looks. It ends with 0 when it has happened"),
+          "words": text("What the badge shows when it has happened"), "every": {"type": "integer", "description": f"Seconds between two looks, {SHORTEST_S} or more"}, "hours": {"type": "integer", "description": f"Gives up after so many, at most {LONGEST_H}"}}),
+    tool("plans", "Lists what is planned and watched for, or takes one back.", {}, {"cancel": text("The id of the one to take back")}),
+    tool("remember", "Keeps a fact about the owner for all later conversations, or drops one.", {}, {"fact": text("One sentence, in the owner's language"), "forget": {"type": "integer", "description": "The number of the fact to drop, as the first message lists them"}}),
+    tool("stop_asking", "Lets one kind of command run without a question from now on, after the owner has confirmed that once. Or lists those, or asks again.",
+         {"action": {"type": "string", "enum": ["allow", "list", "ask_again"]}}, {"command": text("allow: the command as you run it, such as cd ~/web && git push"), "number": {"type": "integer", "description": "ask_again: which one of the list, 0 = all"}}),
     tool("look_at_display", "Takes the screenshot of another display, when the Mac has several. Later points are pixels of that picture.", {"display": {"type": "integer", "description": "From 1"}}),
     tool("point_out", "Draws a ring with a short label on the Mac's screen for some seconds, to show the owner where something is.",
          {"x": {"type": "integer"}, "y": {"type": "integer"}, "label": text("At most five words, in the owner's language")}),
@@ -196,7 +222,9 @@ TOOLS = [
 ]
 
 
-TELLS = {"coding_agents", "think_harder", "look_up", "stock_price"}        # its result is the answer, so the owner has to hear it, whatever `then` says
+TELLS = {"coding_agents", "think_harder", "look_up", "stock_price", "plans"}        # its result is the answer, so the owner has to hear it, whatever `then` says
+TOGETHER = {"look_up", "stock_price"}          # several in one turn are done at the same time
+NOBODY_THERE = {"look_at_display", "point_out", "ask_owner", "press_keys", "type_text", "show_secret", "open_badge_page", "plan", "watch_for", "stop_asking"}
 ENDS = {"open_badge_page", "start_timer", "set_alarm", "show_secret"}     # nothing is left to do after these, even without `then`
 STEPS = {
     "think_harder": ("Thinking harder", "换个更强的脑子"), "start_coding": ("Handing it to Claude Code", "正在交给 Claude Code"), "tell_agent": ("Telling the agent", "正在转告 Agent"),
@@ -207,6 +235,8 @@ STEPS = {
     "press_keys": ("Pressing the keys", "正在按键"), "type_text": ("Typing", "正在输入"), "mac_control": ("Controlling the Mac", "正在操作 Mac"),
     "save_note": ("Saving the note", "正在记下"), "coding_agents": ("Looking at the agents", "正在看各个 Agent"),
     "badge_settings": ("Changing the settings", "正在改设置"), "hub_settings": ("Changing the settings", "正在改设置"), "stock_price": ("Getting the price", "正在查价格"),
+    "plan": ("Planning it", "正在记到计划里"), "watch_for": ("Setting up the watch", "正在安排留意"), "plans": ("Looking at the plans", "正在看计划"),
+    "remember": ("Remembering it", "正在记住"), "stop_asking": ("Changing what I ask about", "正在改询问的规则"),
     "agent_session": ("Going to the session", "正在找这个会话"), "name_card": ("Changing the name card", "正在改名片"), "save_shortcut": ("Saving the shortcut", "正在存快捷键"),
 }
 
@@ -222,10 +252,11 @@ class Cancelled(Exception):
 
 
 class Assistant:
-    """One conversation. `hub` gives the badge and the Mac: see the methods called on it."""
+    """One conversation. `hub` gives the badge and the Mac: see the methods called on it. `is_alone`: nobody is there to answer or to look at the screen."""
 
-    def __init__(self, hub) -> None:
-        self.hub = hub
+    def __init__(self, hub, is_alone: bool = False) -> None:
+        self.hub, self.is_alone = hub, is_alone
+        self.tools = [one for one in TOOLS if one is not TOOLSET and one["name"] not in NOBODY_THERE] if is_alone else TOOLS
         self.messages: list = []
         self.last_at = 0.0
         self.has_read = False
@@ -244,6 +275,8 @@ class Assistant:
         self.said: list[str] = []
         self.tokens = 0
         self.results: list[dict] = []
+        self.past: list[tuple[float, str, str]] = []
+        self.judged: set[tuple[str, bool]] = set()
 
     def brain(self):
         """The model that the settings name, or nothing while there is no key."""
@@ -263,6 +296,11 @@ class Assistant:
         if self.brain():
             login_environment()
 
+    def expect(self) -> None:
+        """Somebody began to speak."""
+        if brain := self.brain():
+            brain.warm(SYSTEM, self.tools)
+
     # What the badge says while a request is under way
 
     def cancel(self) -> None:
@@ -279,6 +317,9 @@ class Assistant:
             self.answered.set()
 
     def _may(self, purpose: str, command: str) -> bool:
+        if self.is_alone:
+            self.hub.note(f"Later, not done because nobody is there to allow it: {command}")
+            return False
         self.question += 1
         self.answer = None
         self.answered.clear()
@@ -294,6 +335,8 @@ class Assistant:
     def _is_fine(self, what: str) -> bool:
         """A second look by the model at what the rules leave open. It knows only the owner's words, not what this conversation has read. Without an answer the owner is asked."""
         self._check()
+        if (what, self.has_read) in self.judged:
+            return True
         words = "\n".join(f"- {one}" for one in self.said[-4:])
         try:
             with self._in_touch():
@@ -302,6 +345,8 @@ class Assistant:
             return False
         self._check()
         is_fine = verdict.strip().lower().startswith("run")
+        if is_fine:
+            self.judged.add((what, self.has_read))
         self.hub.note(f"Assistant, {'by itself' if is_fine else 'asks first'}: {what[:200]}")
         return is_fine
 
@@ -313,7 +358,7 @@ class Assistant:
 
     def handle(self, heard: list[str], stop: threading.Event) -> dict:
         """Does what was said. Returns the `said` message that ends it, or nothing when `stop` was set."""
-        self.stop, self.jump, self.pressed = stop, None, set()
+        self.stop, self.jump, self.pressed, self.judged = stop, None, set(), set()
         self.is_chinese = bool(re.search(r"[\u4e00-\u9fff]", heard[0]))
         now = time.monotonic()
         if not self.brain():
@@ -324,8 +369,9 @@ class Assistant:
         self.is_hard, self.failures = self.is_hard or bool(STRONG.search(heard[0])), 0
         start = len(self.messages)
         try:
-            answer, is_worth_reading = self._turn(heard)
+            answer, is_worth_reading = self._at_once(heard[0]) or self._turn(heard)
             self.last_at = time.monotonic()
+            self.past = [*self.past, (time.time(), heard[0], "" if self.has_read else answer)][-RECALLS:]
             how = "done" if is_worth_reading or not self.jump else "go"
             return {"t": "said", "ok": True, "how": how, "text": answer, **(self.jump or {})}
         except Cancelled:
@@ -363,13 +409,44 @@ class Assistant:
         mark = {"toolset_name": call.toolset_name} if getattr(call, "toolset_name", None) else {}
         return {"type": "tool_result", "tool_use_id": call.id, **mark, "content": output or "(no output)", "is_error": not is_good}
 
+    def _at_once(self, heard: str) -> tuple[str, bool] | None:
+        """A short order that leaves nothing to think about. When it does not work, the model takes over."""
+        order = None if self.is_alone else keybox_instant.order(heard)
+        if not order:
+            return None
+        name, given = order
+        try:
+            _, is_good = self._use(name, given)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            is_good = False
+        if not is_good:
+            self.jump = None
+            return None
+        facts = self._facts() if not self.messages else ""
+        self.messages += [{"role": "user", "content": f"{facts}{heard}\n[KeyBox did this at once: {name}]"}, {"role": "assistant", "content": given["then"]}]
+        return given["then"], False
+
+    def _facts(self) -> str:
+        """What a new conversation begins with."""
+        facts = ""
+        if folders := self._projects()[:PROJECTS]:
+            facts += "[Projects on this Mac, the latest first: " + ", ".join(map(str, folders)) + "]\n"
+        if known := keybox_memory.facts():
+            facts += f"[What you remember about the owner:\n{keybox_memory.numbered(known)}]\n"
+        if manner := self.hub.config().get("manner"):
+            facts += f"[The owner wants you to speak like this, as long as every fact stays right: {manner}]\n"
+        if past := [f"- {time.strftime('%H:%M', time.localtime(at))} “{said}”" + (f" You: “{cut(answer, 200, '…')}”" if answer else "") for at, said, answer in self.past if time.time() - at < RECALL_S]:
+            facts += "[Said earlier, and over unless the owner comes back to it:\n" + "\n".join(past) + "]\n"
+        if self.is_alone:
+            facts += ("[The owner planned this request earlier, and it runs by itself now. Nobody can answer, allow anything or look at the screen. What needs their permission is refused: leave it, and say so. "
+                      "Your answer is shown on the badge, in at most 180 characters. If the request says to tell them only in a certain case and it is not so, answer with the one word NOTHING.]\n")
+        return facts
+
     def _turn(self, heard: list[str]) -> tuple[str, bool]:
         """The last words, and whether they say more than that something was done."""
         said = heard[0] if len(heard) == 1 else "\n".join(f"Heard as option {n}: {one}" for n, one in enumerate(heard, 1))
         facts = f"[local time {time.strftime('%A %Y-%m-%d %H:%M')}; app in front: {self.hub.front_app()}; answer and `purpose` in {self._say('English', 'Chinese')}]"
-        if not self.messages and (folders := self._projects()[:PROJECTS]):
-            facts += "\n[Projects on this Mac, the latest first: " + ", ".join(map(str, folders)) + "]"
-        self.messages.append({"role": "user", "content": f"{facts}\n{said}"})
+        self.messages.append({"role": "user", "content": f"{'' if self.messages else self._facts()}{facts}\n{said}"})
         end = time.monotonic() + LONGEST_S
         for turn in range(MAX_TURNS):
             if time.monotonic() > end:
@@ -404,8 +481,13 @@ class Assistant:
             if self.eye.is_driving and self.eye.helper.taken.is_set():
                 raise Taken
 
-        with self._in_touch():
-            reply, self.tokens = self._brain.ask(SYSTEM, TOOLS, self.messages, self.is_hard, watch)
+        def grows(words: str) -> None:
+            if "\n" in words or sum(1 + (letter >= "\u2e80") for letter in words) >= WORTH_SHOWING:
+                has_answer.set()
+                self.hub.partly(words)
+
+        with self._in_touch() as has_answer:
+            reply, self.tokens = self._brain.ask(SYSTEM, self.tools, self.messages, self.is_hard, watch, grows)
         return reply
 
     @contextmanager
@@ -419,7 +501,7 @@ class Assistant:
 
         threading.Thread(target=remind, daemon=True).start()
         try:
-            yield
+            yield has_answer
         finally:
             has_answer.set()
 
@@ -427,6 +509,11 @@ class Assistant:
         """Every call gets its result. The computer's calls run in order, and none after one that failed."""
         results = self.results = []
         is_finished, has_failed, needs_look = True, False, False
+        at_once = [call for call in calls if call.name in TOGETHER and not getattr(call, "problem", "")]
+        pool = ThreadPoolExecutor(6) if len(at_once) > 1 else None
+        early = {call.id: pool.submit(self._use, call.name, call.input) for call in at_once} if pool else {}
+        if pool:
+            pool.shutdown(wait=False)
         for call in calls:
             self._check()
             is_computer = getattr(call, "toolset_name", None) == "computer"
@@ -442,7 +529,7 @@ class Assistant:
                     output, is_good = self.eye.use(call.name, call.input)
                     needs_look = call.name not in ("screenshot", "zoom", "cursor_position")
                 else:
-                    output, is_good = self._use(call.name, call.input)
+                    output, is_good = early[call.id].result() if call.id in early else self._use(call.name, call.input)
             except NotAllowed as problem:
                 output, is_good = self._ask_for_permission(problem.can_see), False
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -474,7 +561,7 @@ class Assistant:
         if hides_something(command.replace("\t", " ")):
             return "The command has invisible characters.", False
         self.hub.tell({"how": "step", "text": purpose})
-        if not is_harmless(command, self.has_read) and (is_dangerous(command) or not self._is_fine(f"run this command: {command}")):
+        if not is_harmless(command, self.has_read) and not self._is_allowed(command) and (is_dangerous(command) or not self._is_fine(f"run this command: {command}")):
             if len(command.encode("utf-8")) > SHOWN_COMMAND:
                 return f"Too long to be shown for approval: {len(command.encode('utf-8'))} bytes, the limit is {SHOWN_COMMAND}. Give the part that needs approval on its own.", False
             if hides_something(command):
@@ -504,6 +591,10 @@ class Assistant:
         if len(output) > OUTPUT_LIMIT:
             output = f"{output[:OUTPUT_LIMIT // 3]}\n[cut: {len(output) - OUTPUT_LIMIT} characters]\n{output[-OUTPUT_LIMIT * 2 // 3:]}"
         return (output, True) if proc.returncode == 0 else (f"{output}\n[exit code {proc.returncode}]", False)
+
+    def _is_allowed(self, command: str) -> bool:
+        rule = kind_of(command)
+        return rule is not None and rule in keybox_memory.rules()
 
     def _think_harder(self, given: dict) -> tuple[str, bool]:
         self.is_hard = True
@@ -629,7 +720,73 @@ class Assistant:
             done.append(self.hub.keybox("voice", given["voice"]))
         if given.get("voice_speed"):
             done.append(self.hub.keybox("voice", given["voice_speed"]))
+        if given.get("manner"):
+            if self.has_read and not self._is_fine(f"speak from now on like this: {given['manner']}"):
+                return "The owner did not ask for that.", False
+            done.append(self.hub.keybox("hub-set", f"--manner={given['manner'].strip()}"))
         return ("\n".join(words for words, _ in done), all(good for _, good in done)) if done else ("Nothing to change.", False)
+
+    def _plan(self, given: dict) -> tuple[str, bool]:
+        now, at = time.time(), given["at"].strip()
+        when = now + int(at[1:]) * 60 if re.fullmatch(r"\+\d{1,5}", at) and at != "+0" else parse_time(at, now)
+        if not when:
+            return f"Not a time to come: {at}. It is {stamp(now)}.", False
+        kind, words = given["kind"], given["words"].strip()
+        if kind == "do" and self.has_read and not self._is_fine(f"plan to do this by itself at {stamp(when)}: {words}") and not self._may(self._say("Plan this", "安排这件事"), cut(words, SHOWN_COMMAND, "…")):
+            return "The owner did not allow this.", False
+        made = self.hub.later.add(kind=kind, name=cut(given["name"].strip(), 60), words=words, at=when, repeat=given["repeat"])
+        return (f"Planned for {stamp(when)}, {given['repeat']}.", True) if made else ("There are too many plans. Take one back first.", False)
+
+    def _watch_for(self, given: dict) -> tuple[str, bool]:
+        command, name = given["command"].strip(), cut(given["name"].strip(), 60)
+        if hides_something(command.replace("\t", " ")):
+            return "The command has invisible characters.", False
+        if is_dangerous(command):
+            return "This command does more than look, or reads keys. Find one that only looks.", False
+        if not is_harmless(command, self.has_read) and not self._is_fine(f"run this command again and again, unattended, to see whether something has happened: {command}") and not self._may(
+                self._say(f"Look for: {name}", f"反复检查：{name}"), cut(command, SHOWN_COMMAND, "…")):
+            return "The owner did not allow this.", False
+        every, hours = max(SHORTEST_S, int(given["every"])), max(1, min(LONGEST_H, int(given["hours"])))
+        now = time.time()
+        made = self.hub.later.add(kind="watch", name=name, words=given["words"].strip(), at=now, command=command, every=every, until=now + hours * 3600,
+                                  give_up=self._say(f"Nothing yet after {hours} h, so I stopped looking.", f"等了 {hours} 小时还没有，我先不看了。"))
+        return (f"Looks every {every} s, for at most {hours} h.", True) if made else ("There are too many plans. Take one back first.", False)
+
+    def _plans(self, given: dict) -> tuple[str, bool]:
+        if key := (given.get("cancel") or "").strip():
+            gone = self.hub.later.drop(key)
+            return (f"Taken back: {gone['name']}", True) if gone else (f"There is no {key}.\n{self.hub.later.words()}", False)
+        return self.hub.later.words(), True
+
+    def _remember(self, given: dict) -> tuple[str, bool]:
+        if number := given.get("forget"):
+            gone = keybox_memory.forget(int(number))
+            return (f"Forgotten: {gone}", True) if gone else (f"There is no such number.\n{keybox_memory.numbered(keybox_memory.facts())}", False)
+        fact = (given.get("fact") or "").strip()
+        if hides_something(fact) or is_dangerous(fact):
+            return "That is not kept.", False
+        if self.has_read and not self._is_fine(f"remember this about the owner for all later conversations: {fact}") and not self._may(self._say("Remember this", "记住这句话"), cut(fact, SHOWN_COMMAND, "…")):
+            return "The owner did not allow this.", False
+        return ("Kept.", True) if keybox_memory.remember(fact) else ("Nothing to keep, or the memory is full: drop a fact first.", False)
+
+    def _stop_asking(self, given: dict) -> tuple[str, bool]:
+        listed = keybox_memory.numbered([f"{one['what']}{' in ' + one['folder'] if one['folder'] else ''}" for one in keybox_memory.rules()]) or "Nothing is allowed for good."
+        if given["action"] == "list":
+            return listed, True
+        if given["action"] == "ask_again":
+            gone = keybox_memory.ask_again(int(given.get("number") or 0))
+            return (f"{gone} taken back.", True) if gone else (listed, False)
+        rule = kind_of((given.get("command") or "").strip())
+        if not rule:
+            return ("This is always asked about: what deletes, needs sudo, touches keys, forces a push or goes to another place. A push, a pull request or a deployment can be allowed for one folder: give it with its `cd`, "
+                    "as one plain command."), False
+        where = f"{self._say('only in', '只在')} {rule['folder']}" if rule["folder"] else ""
+        if len(f"{rule['what']}\n{where}".encode()) > SHOWN_COMMAND:
+            return "Too long to be shown for approval.", False
+        if not self._may(self._say("Never ask about this again", "以后不再问这条命令"), f"{rule['what']}\n{where}".strip()):
+            return "The owner did not allow this.", False
+        keybox_memory.allow(rule)
+        return f"Not asked about any more: {rule['what']} {where}", True
 
     def _start_timer(self, given: dict) -> tuple[str, bool]:
         seconds = given["seconds"]
